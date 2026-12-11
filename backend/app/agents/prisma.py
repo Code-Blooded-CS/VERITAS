@@ -6,10 +6,10 @@ import re
 from dataclasses import dataclass, field
 
 CAPABILITY_MAP: dict[str, list[str]] = {
-    "biomedical": ["arxiv", "openalex", "pubmed", "crossref"],
-    "cs_ai": ["arxiv", "openalex", "semantic_scholar", "uspto"],
-    "hardware_ip": ["uspto", "google_patents", "openalex", "crossref"],
-    "general": ["arxiv", "openalex", "crossref"],
+    "biomedical": ["europepmc", "crossref", "arxiv", "openalex", "pubmed"],
+    "cs_ai": ["arxiv", "crossref", "openalex", "semantic_scholar", "uspto"],
+    "hardware_ip": ["crossref", "uspto", "google_patents", "openalex", "arxiv"],
+    "general": ["arxiv", "crossref", "openalex"],
 }
 
 
@@ -56,40 +56,60 @@ def _clean_keywords(query: str) -> list[str]:
     return keywords or [query.strip().lower()]
 
 
+def _extract_ncbi_scientific_name(ontological_evidence: list[dict] | None) -> str | None:
+    """Return scientific taxon name from Agent 1 NCBI evidence when available."""
+    for item in ontological_evidence or []:
+        if item.get("source") == "NCBI Taxonomy":
+            label = str(item.get("label") or "").strip()
+            if label:
+                return label
+    return None
+
+
 def build_prisma_plan(
     query: str,
     domain_tag: str,
     year_from: int = 2020,
     year_to: int = 2026,
     requested_sources: list[str] | None = None,
+    ontological_evidence: list[dict] | None = None,
 ) -> PRISMAPlan:
     """Generate PRISMA 2020 sub-questions, Boolean queries, and screening rules."""
     clean_topic = query.strip()
     keywords = _clean_keywords(clean_topic)
     primary = keywords[0]
     secondary = " ".join(keywords[1:4]) if len(keywords) > 1 else ""
+    scientific_name = _extract_ncbi_scientific_name(ontological_evidence)
 
-    # Capability routing: intersect domain connectors with user-enabled sources if provided
     domain_connectors = CAPABILITY_MAP.get(domain_tag, CAPABILITY_MAP["general"])
     if requested_sources:
-        # Always include openalex as keyless academic backbone alongside requested sources
-        allowed = set(requested_sources) | {"openalex"}
-        active = [c for c in domain_connectors if c in allowed] or ["arxiv", "openalex"]
+        # Always include keyless crossref/openalex/europepmc backbone as needed
+        backbone = {"crossref", "openalex"}
+        if domain_tag == "biomedical":
+            backbone.add("europepmc")
+        allowed = set(requested_sources) | backbone
+        active = [c for c in domain_connectors if c in allowed] or ["arxiv", "crossref"]
     else:
         active = domain_connectors
 
     if len(keywords) == 1:
+        use_sci = domain_tag == "biomedical" and bool(scientific_name)
+        focus_term = scientific_name if (use_sci and scientific_name) else primary
         sub_questions = [
-            f"What are the foundational scientific studies and taxonomies involving {primary}?",
-            f"What methodologies, datasets, or clinical benchmarks focus on {primary}?",
-            f"What research gaps and commercial applications exist around {primary}?",
+            f"What are the foundational scientific studies and taxonomies involving {focus_term}?",
+            f"What methodologies, datasets, or clinical benchmarks focus on {focus_term}?",
+            f"What research gaps and commercial applications exist around {focus_term}?",
         ]
         boolean_queries = [
-            f'("{primary}") AND ("survey" OR "benchmark" OR "framework")',
-            f'("{primary}") AND ("genetics" OR "behavior" OR "imaging" OR "application")',
+            f'("{focus_term}") AND ("survey" OR "benchmark" OR "framework")',
+            f'("{focus_term}") AND ("genetics" OR "behavior" OR "imaging" OR "application")',
         ]
-        arxiv_q = f"all:{primary}"
-        openalex_q = primary
+        if domain_tag == "biomedical" and scientific_name:
+            arxiv_q = f'(all:"{scientific_name}" OR (cat:q-bio* AND all:{primary}))'
+            general_q = scientific_name
+        else:
+            arxiv_q = f"all:{primary}"
+            general_q = primary
     else:
         joined_and = " AND ".join(f'"{kw}"' for kw in keywords[:4])
         sub_questions = [
@@ -102,7 +122,7 @@ def build_prisma_plan(
             f'("{primary}") AND ("{secondary}") AND ("evaluation" OR "benchmark")',
         ]
         arxiv_q = " AND ".join(f"all:{kw}" for kw in keywords[:4])
-        openalex_q = " ".join(keywords[:5])
+        general_q = " ".join(keywords[:5])
 
     inclusion_criteria = [
         f"Published between {year_from} and {year_to}",
@@ -121,7 +141,7 @@ def build_prisma_plan(
         sub_questions=sub_questions,
         boolean_queries=boolean_queries,
         arxiv_search_query=arxiv_q,
-        openalex_search_query=openalex_q,
+        openalex_search_query=general_q,
         inclusion_criteria=inclusion_criteria,
         exclusion_criteria=exclusion_criteria,
     )

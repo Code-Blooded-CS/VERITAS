@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.events import event_bus
 from app.db.models import AuditEventORM, ClaimORM, ResearchJobORM, SourceORM
 from app.db.session import AsyncSessionLocal, get_db
+from app.graph.state import ResearchState
 from app.graph.workflow import build_veritas_graph
 from app.schemas.research import (
     CitationProvenance,
@@ -43,8 +44,108 @@ async def _record_audit(
     )
 
 
+def _build_initial_state(job_id: str, query: str, config: dict) -> ResearchState:
+    return {
+        "job_id": job_id,
+        "query": query,
+        "config": config,
+        "domain_tag": "general",
+        "plausibility_verdict": "pending",
+        "ontological_evidence": [],
+        "refutation_summary": None,
+        "sub_questions": [],
+        "boolean_queries": [],
+        "arxiv_search_query": "",
+        "openalex_search_query": "",
+        "active_connectors": [],
+        "inclusion_criteria": [],
+        "exclusion_criteria": [],
+        "raw_sources": [],
+        "verified_sources": [],
+        "purged_sources": [],
+        "prisma_metrics": {},
+        "draft_claims": [],
+        "report_markdown": "",
+        "critic_feedback": {},
+        "loop_count": 0,
+    }
+
+
+async def _persist_discovery_and_complete(
+    db: AsyncSession,
+    job: ResearchJobORM,
+    result: dict,
+) -> None:
+    """Persist retrieved sources, PRISMA counts, and final summary report."""
+    raw_sources = result.get("raw_sources", [])
+    evidence = result.get("ontological_evidence", [])
+    prisma_data = result.get("prisma_metrics") or PRISMAFunnelMetrics().model_dump()
+
+    for item in raw_sources:
+        db.add(
+            SourceORM(
+                id=item["source_id"],
+                job_id=job.id,
+                source_type=item["source_type"],
+                provider=item["provider"],
+                doi_or_patent_id=item.get("doi") or item.get("patent_number"),
+                title=item["title"],
+                authors_json=item.get("authors_or_assignees", []),
+                year=item.get("year"),
+                venue_or_office=item.get("venue_or_office"),
+                url=str(item["url"]),
+                pdf_url=str(item["pdf_url"]) if item.get("pdf_url") else None,
+                abstract=item.get("abstract", ""),
+                verification_status=item.get("verification_status", "pending"),
+                license_tag=item.get("license_tag", "Unknown"),
+                prisma_stage=item.get("prisma_stage", "identified"),
+            )
+        )
+
+    job.status = "completed"
+    job.prisma_json = prisma_data
+    await event_bus.publish(job.id, "prisma_updated", "discovery", prisma_data)
+
+    sub_q_md = "\n".join(f"- {q}" for q in result.get("sub_questions", []))
+    bool_md = "\n".join(f"- `{b}`" for b in result.get("boolean_queries", []))
+    ev_md = (
+        "\n".join(
+            f"- **{e['source']}** (`{e['identifier']}`): {e['label']} — {e['detail']}"
+            for e in evidence
+        )
+        or "- Passed scientific plausibility checks."
+    )
+    src_md = (
+        "\n".join(
+            f"{idx}. **{s['title']}** ({s.get('year') or 'n.d.'}) — [{s['provider']}]({s['url']})"
+            for idx, s in enumerate(raw_sources[:15], start=1)
+        )
+        or "- No matching papers retrieved in this window."
+    )
+    job.report_md = (
+        f"# VERITAS Automated Research Summary\n\n"
+        f"**Query:** {job.query}\n\n"
+        f"**Domain:** `{job.domain_tag}` | "
+        f"**Plausibility:** `{job.plausibility_verdict}` | "
+        f"**Identified:** {prisma_data.get('total_identified', 0)} | "
+        f"**Deduplicated:** {len(raw_sources)}\n\n"
+        f"### 1. Ontological Grounding (Agent 1)\n{ev_md}\n\n"
+        f"### 2. PRISMA 2020 Protocol (Agent 2)\n"
+        f"**Sub-Questions:**\n{sub_q_md}\n\n"
+        f"**Boolean Matrix:**\n{bool_md}\n\n"
+        f"### 3. Retrieved Literature (Agent 3: arXiv + OpenAlex)\n{src_md}\n\n"
+        "*Next step (Step 3): Zero-Trust HTTP 200 & Crossref DOI verification.*"
+    )
+    await event_bus.publish(
+        job.id,
+        "completed",
+        "finalize",
+        {"status": "completed", "message": "Automated discovery finished"},
+    )
+
+
 async def _run_scaffold_pipeline(job_id: str, req: ResearchCreateRequest) -> None:
-    """Execute the Phase 0 LangGraph skeleton asynchronously and emit SSE events."""
+    """Execute the automated LangGraph pipeline asynchronously and emit SSE events."""
     graph = build_veritas_graph()
     async with AsyncSessionLocal() as db:
         job = await db.get(ResearchJobORM, job_id)
@@ -61,39 +162,13 @@ async def _run_scaffold_pipeline(job_id: str, req: ResearchCreateRequest) -> Non
             {"agent_name": "Plausibility Gatekeeper", "message": "Evaluating scientific premise"},
         )
 
-        initial_state = {
-            "job_id": job_id,
-            "query": req.query,
-            "config": req.model_dump(),
-            "domain_tag": "general",
-            "plausibility_verdict": "pending",
-            "ontological_evidence": [],
-            "refutation_summary": None,
-            "sub_questions": [],
-            "boolean_queries": [],
-            "arxiv_search_query": "",
-            "openalex_search_query": "",
-            "active_connectors": [],
-            "inclusion_criteria": [],
-            "exclusion_criteria": [],
-            "raw_sources": [],
-            "verified_sources": [],
-            "purged_sources": [],
-            "prisma_metrics": {},
-            "draft_claims": [],
-            "report_markdown": "",
-            "critic_feedback": {},
-            "loop_count": 0,
-        }
-
+        initial_state = _build_initial_state(job_id, req.query, req.model_dump())
         result = await graph.ainvoke(initial_state)
 
         job.domain_tag = result.get("domain_tag")
         job.plausibility_verdict = result.get("plausibility_verdict")
         job.refutation_summary = result.get("refutation_summary")
         evidence = result.get("ontological_evidence", [])
-        raw_sources = result.get("raw_sources", [])
-        prisma_data = result.get("prisma_metrics") or PRISMAFunnelMetrics().model_dump()
 
         await event_bus.publish(
             job_id,
@@ -116,6 +191,15 @@ async def _run_scaffold_pipeline(job_id: str, req: ResearchCreateRequest) -> Non
                 {"status": "refuted", "refutation_summary": job.refutation_summary},
             )
         elif req.human_checkpoint:
+            cfg = dict(job.config_json or {})
+            cfg["paused_state"] = {
+                "sub_questions": result.get("sub_questions", []),
+                "boolean_queries": result.get("boolean_queries", []),
+                "inclusion_criteria": result.get("inclusion_criteria", []),
+                "exclusion_criteria": result.get("exclusion_criteria", []),
+                "ontological_evidence": evidence,
+            }
+            job.config_json = cfg
             job.status = "awaiting_approval"
             await event_bus.publish(
                 job_id,
@@ -129,68 +213,7 @@ async def _run_scaffold_pipeline(job_id: str, req: ResearchCreateRequest) -> Non
                 },
             )
         else:
-            for item in raw_sources:
-                db.add(
-                    SourceORM(
-                        id=item["source_id"],
-                        job_id=job_id,
-                        source_type=item["source_type"],
-                        provider=item["provider"],
-                        doi_or_patent_id=item.get("doi") or item.get("patent_number"),
-                        title=item["title"],
-                        authors_json=item.get("authors_or_assignees", []),
-                        year=item.get("year"),
-                        venue_or_office=item.get("venue_or_office"),
-                        url=str(item["url"]),
-                        pdf_url=str(item["pdf_url"]) if item.get("pdf_url") else None,
-                        abstract=item.get("abstract", ""),
-                        verification_status=item.get("verification_status", "pending"),
-                        license_tag=item.get("license_tag", "Unknown"),
-                        prisma_stage=item.get("prisma_stage", "identified"),
-                    )
-                )
-
-            job.status = "completed"
-            job.prisma_json = prisma_data
-            await event_bus.publish(job_id, "prisma_updated", "discovery", prisma_data)
-
-            sub_q_md = "\n".join(f"- {q}" for q in result.get("sub_questions", []))
-            bool_md = "\n".join(f"- `{b}`" for b in result.get("boolean_queries", []))
-            ev_md = (
-                "\n".join(
-                    f"- **{e['source']}** (`{e['identifier']}`): {e['label']} — {e['detail']}"
-                    for e in evidence
-                )
-                or "- Passed scientific plausibility checks."
-            )
-            src_md = (
-                "\n".join(
-                    f"{idx}. **{s['title']}** ({s.get('year') or 'n.d.'}) — "
-                    f"[{s['provider']}]({s['url']})"
-                    for idx, s in enumerate(raw_sources[:15], start=1)
-                )
-                or "- No matching papers retrieved in this window."
-            )
-            job.report_md = (
-                f"# VERITAS Automated Research Summary\n\n"
-                f"**Query:** {req.query}\n\n"
-                f"**Domain:** `{job.domain_tag}` | "
-                f"**Plausibility:** `{job.plausibility_verdict}` | "
-                f"**Identified:** {prisma_data.get('total_identified', 0)} | "
-                f"**Deduplicated:** {len(raw_sources)}\n\n"
-                f"### 1. Ontological Grounding (Agent 1)\n{ev_md}\n\n"
-                f"### 2. PRISMA 2020 Protocol (Agent 2)\n"
-                f"**Sub-Questions:**\n{sub_q_md}\n\n"
-                f"**Boolean Matrix:**\n{bool_md}\n\n"
-                f"### 3. Retrieved Literature (Agent 3: arXiv + OpenAlex)\n{src_md}\n\n"
-                "*Next step (Step 3): Zero-Trust HTTP 200 & Crossref DOI verification.*"
-            )
-            await event_bus.publish(
-                job_id,
-                "completed",
-                "finalize",
-                {"status": "completed", "message": "Automated discovery finished"},
-            )
+            await _persist_discovery_and_complete(db, job, result)
 
         await _record_audit(
             db,
@@ -312,18 +335,28 @@ async def resume_research_checkpoint(
         raise HTTPException(status_code=409, detail=f"Job is in '{job.status}' state")
 
     config = dict(job.config_json or {})
+    paused_state = dict(config.get("paused_state") or {})
     config["approved_criteria"] = payload.model_dump()
+    config["checkpoint_approved"] = True
     job.config_json = config
-    job.status = "completed" if payload.approved else "failed"
     await _record_audit(db, job_id, "prisma", "checkpoint_resumed", payload.model_dump())
-    await db.commit()
 
-    await event_bus.publish(
-        job_id,
-        "completed" if payload.approved else "error",
-        "prisma",
-        {"approved": payload.approved},
-    )
+    if not payload.approved:
+        job.status = "failed"
+        await db.commit()
+        await event_bus.publish(job_id, "error", "prisma", {"approved": False})
+        return {"job_id": job_id, "status": job.status}
+
+    graph = build_veritas_graph()
+    resume_state = _build_initial_state(job_id, job.query, config)
+    result = await graph.ainvoke(resume_state)
+    if paused_state.get("ontological_evidence") and not result.get("ontological_evidence"):
+        result["ontological_evidence"] = paused_state["ontological_evidence"]
+    if payload.boolean_queries:
+        result["boolean_queries"] = payload.boolean_queries
+
+    await _persist_discovery_and_complete(db, job, result)
+    await db.commit()
     return {"job_id": job_id, "status": job.status}
 
 

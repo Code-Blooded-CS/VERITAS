@@ -11,7 +11,7 @@ import {
   ExternalLink,
   ShieldAlert,
 } from "lucide-react";
-import { getResearchJob, getStreamUrl } from "@/lib/api";
+import { getResearchJob, getStreamUrl, resumeResearchJob } from "@/lib/api";
 import type { ResearchJobResponse } from "@/types/veritas";
 
 interface TelemetryEntry {
@@ -25,12 +25,19 @@ export default function ResearchCockpitPage() {
   const jobId = params.jobId;
   const [job, setJob] = useState<ResearchJobResponse | null>(null);
   const [events, setEvents] = useState<TelemetryEntry[]>([]);
+  const [resuming, setResuming] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const loadJob = async () => {
+    const data = await getResearchJob(jobId);
+    setJob(data);
+    return data;
+  };
 
   useEffect(() => {
     let active = true;
 
-    const loadJob = async () => {
+    const refresh = async () => {
       try {
         const data = await getResearchJob(jobId);
         if (active) setJob(data);
@@ -41,7 +48,7 @@ export default function ResearchCockpitPage() {
       }
     };
 
-    loadJob();
+    refresh();
 
     const source = new EventSource(getStreamUrl(jobId));
     const pushEvent = (label: string, detail: string) => {
@@ -54,6 +61,10 @@ export default function ResearchCockpitPage() {
     source.addEventListener("snapshot", (e) => {
       const parsed = JSON.parse((e as MessageEvent).data);
       pushEvent("snapshot", `Status: ${parsed.status}`);
+      if (["completed", "refuted", "failed"].includes(parsed.status)) {
+        source.close();
+        refresh();
+      }
     });
     source.addEventListener("stage_started", (e) => {
       const parsed = JSON.parse((e as MessageEvent).data);
@@ -65,7 +76,11 @@ export default function ResearchCockpitPage() {
         "plausibility",
         `Verdict: ${parsed.payload?.verdict ?? "unknown"}`
       );
-      loadJob();
+      refresh();
+    });
+    source.addEventListener("prisma_ready", () => {
+      pushEvent("prisma", "Checkpoint paused — awaiting user approval");
+      refresh();
     });
     source.addEventListener("prisma_updated", (e) => {
       const parsed = JSON.parse((e as MessageEvent).data);
@@ -73,11 +88,14 @@ export default function ResearchCockpitPage() {
         "prisma",
         `Identified ${parsed.payload?.total_identified ?? 0} works`
       );
-      loadJob();
+      refresh();
     });
     source.addEventListener("completed", () => {
       pushEvent("completed", "Pipeline completed");
-      loadJob();
+      refresh();
+      source.close();
+    });
+    source.addEventListener("error", () => {
       source.close();
     });
 
@@ -86,6 +104,19 @@ export default function ResearchCockpitPage() {
       source.close();
     };
   }, [jobId]);
+
+  const handleResume = async () => {
+    setResuming(true);
+    setError(null);
+    try {
+      await resumeResearchJob(jobId, true);
+      await loadJob();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to resume checkpoint");
+    } finally {
+      setResuming(false);
+    }
+  };
 
   return (
     <main className="mx-auto max-w-6xl px-6 py-10">
@@ -124,6 +155,23 @@ export default function ResearchCockpitPage() {
                 {job.status}
               </span>
             </div>
+
+            {job.status === "awaiting_approval" && (
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4">
+                <p className="text-sm text-amber-900">
+                  PRISMA protocol generated and paused for your confirmation before
+                  retrieving external papers.
+                </p>
+                <button
+                  type="button"
+                  onClick={handleResume}
+                  disabled={resuming}
+                  className="rounded-lg bg-amber-700 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-800 disabled:opacity-50"
+                >
+                  {resuming ? "Running Discovery..." : "Approve & Run Discovery"}
+                </button>
+              </div>
+            )}
 
             {job.prisma_metrics && (
               <div className="mt-5 grid grid-cols-2 gap-3 border-t border-slate-100 pt-4 sm:grid-cols-4">

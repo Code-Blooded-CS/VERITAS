@@ -31,6 +31,7 @@ def prisma_node(state: ResearchState) -> dict:
         year_from=int(cfg.get("year_from", 2020)),
         year_to=int(cfg.get("year_to", 2026)),
         requested_sources=cfg.get("sources"),
+        ontological_evidence=state.get("ontological_evidence"),
     )
     return {
         "active_connectors": plan.active_connectors,
@@ -55,6 +56,7 @@ async def discovery_node(state: ResearchState) -> dict:
         year_from=int(cfg.get("year_from", 2020)),
         year_to=int(cfg.get("year_to", 2026)),
         max_papers=int(cfg.get("max_papers", 20)),
+        domain_tag=state.get("domain_tag", "general"),
         mailto=settings.crossref_mailto,
         enable_network=enable_network,
     )
@@ -80,6 +82,14 @@ def route_after_plausibility(state: ResearchState) -> str:
     return "prisma"
 
 
+def route_after_prisma(state: ResearchState) -> str:
+    """Pause before discovery when human checkpoint is enabled and unapproved."""
+    cfg = state.get("config", {})
+    if cfg.get("human_checkpoint") and not cfg.get("checkpoint_approved"):
+        return END
+    return "discovery"
+
+
 def build_veritas_graph():
     """Compile the automated VERITAS LangGraph workflow."""
     builder = StateGraph(ResearchState)
@@ -93,6 +103,10 @@ def build_veritas_graph():
         route_after_plausibility,
         {"prisma": "prisma", END: END},
     )
-    builder.add_edge("prisma", "discovery")
+    builder.add_conditional_edges(
+        "prisma",
+        route_after_prisma,
+        {"discovery": "discovery", END: END},
+    )
     builder.add_edge("discovery", END)
     return builder.compile()

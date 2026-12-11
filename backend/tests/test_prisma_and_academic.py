@@ -8,6 +8,8 @@ from app.agents.prisma import build_prisma_plan
 from app.connectors.academic import (
     deduplicate_sources,
     parse_arxiv_atom,
+    parse_crossref_works,
+    parse_europepmc_results,
     parse_openalex_works,
     reconstruct_openalex_abstract,
     search_academic_sources,
@@ -116,7 +118,7 @@ async def test_concurrent_academic_search_with_mock_transport():
             client=client,
         )
 
-    assert counts == {"arxiv": 1, "openalex": 2}
+    assert counts == {"arxiv": 1, "crossref": 0, "openalex": 2}
     assert dups == 1
     assert len(records) == 2
 
@@ -151,3 +153,79 @@ async def test_api_runs_automated_pipeline_and_builds_graph(monkeypatch):
         assert graph_resp.status_code == 200
         graph = graph_resp.json()
         assert len(graph["nodes"]) >= 2
+
+
+def test_malformed_pdf_url_does_not_crash_parser():
+    bad_payload = {
+        "results": [
+            {
+                "id": "https://openalex.org/W999",
+                "title": "Resilient Paper Parsing",
+                "publication_year": 2025,
+                "primary_location": {"landing_page_url": "https://example.org/ok"},
+                "open_access": {
+                    "is_oa": True,
+                    "oa_status": "gold",
+                    "oa_url": "http://bad url with spaces",
+                },
+                "authorships": [],
+            }
+        ]
+    }
+    recs = parse_openalex_works(bad_payload, 2020, 2026)
+    assert len(recs) == 1
+    assert recs[0].pdf_url is None
+
+
+def test_crossref_europepmc_and_biomedical_prisma_enrichment():
+    plan = build_prisma_plan(
+        "cat",
+        domain_tag="biomedical",
+        ontological_evidence=[
+            {"source": "NCBI Taxonomy", "identifier": "txid:9685", "label": "Felis catus"}
+        ],
+    )
+    assert plan.openalex_search_query == "Felis catus"
+    assert "Felis catus" in plan.arxiv_search_query
+
+    cr_payload = {
+        "message": {
+            "items": [
+                {
+                    "DOI": "10.1000/felis.1",
+                    "title": ["Genomic Diversity in Felis catus"],
+                    "issued": {"date-parts": [[2025]]},
+                    "author": [{"given": "Jane", "family": "Doe"}],
+                    "container-title": ["Nature Genetics"],
+                    "abstract": "<jats:p>Feline study.</jats:p>",
+                    "license": [{"URL": "https://creativecommons.org/licenses/by/4.0/"}],
+                }
+            ]
+        }
+    }
+    cr_recs = parse_crossref_works(cr_payload, 2020, 2026)
+    assert len(cr_recs) == 1
+    assert cr_recs[0].provider == "crossref"
+    assert cr_recs[0].license_tag == "CC-BY"
+    assert cr_recs[0].abstract == "Feline study."
+
+    epmc_payload = {
+        "resultList": {
+            "result": [
+                {
+                    "title": "Feline Vision Pathways.",
+                    "pubYear": "2024",
+                    "doi": "10.1000/felis.2",
+                    "pmcid": "PMC123456",
+                    "authorString": "A Smith, B Jones",
+                    "journalTitle": "BMC Biology",
+                    "abstractText": "Retinal pathways in domestic cats.",
+                    "isOpenAccess": "Y",
+                }
+            ]
+        }
+    }
+    epmc_recs = parse_europepmc_results(epmc_payload, 2020, 2026)
+    assert len(epmc_recs) == 1
+    assert epmc_recs[0].provider == "europepmc"
+    assert str(epmc_recs[0].pdf_url).endswith("PMC123456&blobtype=pdf")

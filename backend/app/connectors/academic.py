@@ -1,4 +1,7 @@
-"""Agent 3: Free, keyless academic retrieval connectors (arXiv + OpenAlex)."""
+"""Agent 3: Free, keyless academic retrieval connectors.
+
+Supports arXiv, Crossref REST, Europe PMC, and OpenAlex concurrently.
+"""
 
 from __future__ import annotations
 
@@ -8,11 +11,14 @@ import xml.etree.ElementTree as ET
 from uuid import uuid4
 
 import httpx
+from pydantic import ValidationError
 
-from app.schemas.research import SourceRecord
+from app.schemas.research import SourceProvider, SourceRecord
 
 ARXIV_API_URL = "https://export.arxiv.org/api/query"
 OPENALEX_API_URL = "https://api.openalex.org/works"
+CROSSREF_API_URL = "https://api.crossref.org/works"
+EUROPEPMC_API_URL = "https://www.ebi.ac.uk/europepmc/webservices/rest/search"
 USER_AGENT = "VERITAS-Research-Bot/0.1 (https://github.com/Code-Blooded-CS/VERITAS)"
 
 ATOM_NS = {"atom": "http://www.w3.org/2005/Atom"}
@@ -20,6 +26,10 @@ ATOM_NS = {"atom": "http://www.w3.org/2005/Atom"}
 
 def _normalize_title(title: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", title.lower()).strip()
+
+
+def _strip_jats_tags(text: str) -> str:
+    return re.sub(r"<[^>]+>", " ", text).strip()
 
 
 def reconstruct_openalex_abstract(inverted_index: dict[str, list[int]] | None) -> str:
@@ -31,6 +41,43 @@ def reconstruct_openalex_abstract(inverted_index: dict[str, list[int]] | None) -
         for idx in idxs:
             positions[idx] = word
     return " ".join(positions[i] for i in sorted(positions))
+
+
+def _build_safe_source(
+    *,
+    provider: SourceProvider,
+    title: str,
+    authors: list[str],
+    year: int | None,
+    venue: str | None,
+    doi: str | None,
+    url: str,
+    pdf_url: str | None,
+    abstract: str,
+    license_tag: str,
+) -> SourceRecord | None:
+    """Safely construct a SourceRecord, dropping malformed pdf_url or invalid records."""
+    for candidate_pdf in (pdf_url, None):
+        try:
+            return SourceRecord(
+                source_id=f"src_{uuid4().hex[:10]}",
+                source_type="academic",
+                provider=provider,
+                title=title,
+                authors_or_assignees=authors,
+                year=year,
+                venue_or_office=venue,
+                doi=doi,
+                url=url,  # type: ignore[arg-type]
+                pdf_url=candidate_pdf,  # type: ignore[arg-type]
+                abstract=abstract,
+                license_tag=license_tag,  # type: ignore[arg-type]
+                prisma_stage="identified",
+            )
+        except ValidationError:
+            if candidate_pdf is None:
+                return None
+    return None
 
 
 def parse_arxiv_atom(xml_text: str, year_from: int, year_to: int) -> list[SourceRecord]:
@@ -68,23 +115,20 @@ def parse_arxiv_atom(xml_text: str, year_from: int, year_to: int) -> list[Source
         if not pdf_url and "/abs/" in raw_id:
             pdf_url = raw_id.replace("/abs/", "/pdf/")
 
-        records.append(
-            SourceRecord(
-                source_id=f"src_{uuid4().hex[:10]}",
-                source_type="academic",
-                provider="arxiv",
-                title=title,
-                authors_or_assignees=authors,
-                year=year,
-                venue_or_office="arXiv",
-                doi=None,
-                url=raw_id,  # type: ignore[arg-type]
-                pdf_url=pdf_url,  # type: ignore[arg-type]
-                abstract=summary,
-                license_tag="OA-Restricted",
-                prisma_stage="identified",
-            )
+        rec = _build_safe_source(
+            provider="arxiv",
+            title=title,
+            authors=authors,
+            year=year,
+            venue="arXiv",
+            doi=None,
+            url=raw_id,
+            pdf_url=pdf_url,
+            abstract=summary,
+            license_tag="OA-Restricted",
         )
+        if rec:
+            records.append(rec)
     return records
 
 
@@ -125,23 +169,138 @@ def parse_openalex_works(payload: dict, year_from: int, year_to: int) -> list[So
         oa_status = oa_info.get("oa_status", "")
         license_tag = "CC-BY" if oa_status in {"gold", "green", "hybrid"} else "Unknown"
 
-        records.append(
-            SourceRecord(
-                source_id=f"src_{uuid4().hex[:10]}",
-                source_type="academic",
-                provider="crossref" if doi and not oa_info.get("is_oa") else "arxiv",
-                title=title,
-                authors_or_assignees=authors[:8],
-                year=year,
-                venue_or_office=venue,
-                doi=doi,
-                url=landing_url,  # type: ignore[arg-type]
-                pdf_url=pdf_url,  # type: ignore[arg-type]
-                abstract=abstract,
-                license_tag=license_tag,  # type: ignore[arg-type]
-                prisma_stage="identified",
-            )
+        rec = _build_safe_source(
+            provider="openalex",
+            title=title,
+            authors=authors[:8],
+            year=year,
+            venue=venue,
+            doi=doi,
+            url=str(landing_url),
+            pdf_url=str(pdf_url) if pdf_url else None,
+            abstract=abstract,
+            license_tag=license_tag,
         )
+        if rec:
+            records.append(rec)
+    return records
+
+
+def parse_crossref_works(payload: dict, year_from: int, year_to: int) -> list[SourceRecord]:
+    """Parse Crossref /works JSON response into normalized SourceRecord items."""
+    records: list[SourceRecord] = []
+    for item in (payload.get("message") or {}).get("items", []):
+        titles = item.get("title") or []
+        title = re.sub(r"\s+", " ", titles[0] if titles else "").strip()
+        if not title:
+            continue
+
+        year = None
+        for date_key in ("published-print", "published-online", "issued", "created"):
+            parts = (item.get(date_key) or {}).get("date-parts") or []
+            if parts and parts[0] and isinstance(parts[0][0], int):
+                year = parts[0][0]
+                break
+        if year is not None and not (year_from <= year <= year_to):
+            continue
+
+        doi = (item.get("DOI") or "").strip() or None
+        url = item.get("URL") or (f"https://doi.org/{doi}" if doi else "")
+        if not url:
+            continue
+
+        authors = []
+        for a in item.get("author") or []:
+            full = f"{a.get('given', '')} {a.get('family', '')}".strip()
+            if full:
+                authors.append(full)
+
+        venue_list = item.get("container-title") or []
+        venue = venue_list[0] if venue_list else None
+        abstract = re.sub(r"\s+", " ", _strip_jats_tags(item.get("abstract") or "")).strip()
+
+        pdf_url = None
+        for link in item.get("link") or []:
+            if "pdf" in (link.get("content-type") or "").lower():
+                pdf_url = link.get("URL")
+                break
+
+        license_tag = "Unknown"
+        for lic in item.get("license") or []:
+            lic_url = (lic.get("URL") or "").lower()
+            if "creativecommons.org/licenses/by" in lic_url:
+                license_tag = "CC-BY"
+                break
+            if "creativecommons.org/publicdomain/zero" in lic_url:
+                license_tag = "CC0"
+                break
+
+        rec = _build_safe_source(
+            provider="crossref",
+            title=title,
+            authors=authors[:8],
+            year=year,
+            venue=venue,
+            doi=doi,
+            url=url,
+            pdf_url=pdf_url,
+            abstract=abstract,
+            license_tag=license_tag,
+        )
+        if rec:
+            records.append(rec)
+    return records
+
+
+def parse_europepmc_results(payload: dict, year_from: int, year_to: int) -> list[SourceRecord]:
+    """Parse Europe PMC REST search JSON into normalized SourceRecord items."""
+    records: list[SourceRecord] = []
+    for item in (payload.get("resultList") or {}).get("result", []):
+        title = re.sub(r"\s+", " ", item.get("title") or "").strip().rstrip(".")
+        if not title:
+            continue
+
+        pub_year_raw = item.get("pubYear")
+        year = int(pub_year_raw) if str(pub_year_raw).isdigit() else None
+        if year is not None and not (year_from <= year <= year_to):
+            continue
+
+        doi = (item.get("doi") or "").strip() or None
+        pmid = (item.get("pmid") or "").strip()
+        pmcid = (item.get("pmcid") or "").strip()
+
+        if pmcid:
+            url = f"https://europepmc.org/article/PMC/{pmcid}"
+            pdf_url = f"https://europepmc.org/backend/ptpmcrender.fcgi?accid={pmcid}&blobtype=pdf"
+        elif doi:
+            url = f"https://doi.org/{doi}"
+            pdf_url = None
+        elif pmid:
+            url = f"https://pubmed.ncbi.nlm.nih.gov/{pmid}/"
+            pdf_url = None
+        else:
+            continue
+
+        author_str = item.get("authorString") or ""
+        authors = [a.strip() for a in author_str.split(",") if a.strip()][:8]
+        venue = item.get("journalTitle")
+        abstract = re.sub(r"\s+", " ", _strip_jats_tags(item.get("abstractText") or "")).strip()
+        is_oa = str(item.get("isOpenAccess") or "").upper() == "Y"
+
+        rec = _build_safe_source(
+            provider="europepmc",
+            title=title,
+            authors=authors,
+            year=year,
+            venue=venue,
+            doi=doi,
+            url=url,
+            pdf_url=pdf_url,
+            abstract=abstract,
+            license_tag="CC-BY" if is_oa else "Unknown",
+        )
+        if rec:
+            records.append(rec)
     return records
 
 
@@ -154,19 +313,20 @@ async def fetch_arxiv(
 ) -> list[SourceRecord]:
     """Fetch academic preprints from the free arXiv Atom API."""
     try:
+        fetch_pool = min(50, max(15, max_results * 3))
         resp = await client.get(
             ARXIV_API_URL,
             params={
                 "search_query": search_query,
                 "start": 0,
-                "max_results": max_results,
+                "max_results": fetch_pool,
                 "sortBy": "relevance",
                 "sortOrder": "descending",
             },
             headers={"User-Agent": USER_AGENT},
         )
         resp.raise_for_status()
-        return parse_arxiv_atom(resp.text, year_from=year_from, year_to=year_to)
+        return parse_arxiv_atom(resp.text, year_from=year_from, year_to=year_to)[:max_results]
     except Exception:
         return []
 
@@ -179,7 +339,7 @@ async def fetch_openalex(
     client: httpx.AsyncClient,
     mailto: str = "team@code-blooded.dev",
 ) -> list[SourceRecord]:
-    """Fetch scholarly metadata from the free OpenAlex /works API."""
+    """Fetch scholarly metadata from OpenAlex (gracefully skips if rate-limited)."""
     try:
         resp = await client.get(
             OPENALEX_API_URL,
@@ -193,6 +353,58 @@ async def fetch_openalex(
         )
         resp.raise_for_status()
         return parse_openalex_works(resp.json(), year_from=year_from, year_to=year_to)
+    except Exception:
+        return []
+
+
+async def fetch_crossref(
+    search_query: str,
+    max_results: int,
+    year_from: int,
+    year_to: int,
+    client: httpx.AsyncClient,
+    mailto: str = "team@code-blooded.dev",
+) -> list[SourceRecord]:
+    """Fetch peer-reviewed metadata from the free Crossref REST API."""
+    try:
+        resp = await client.get(
+            CROSSREF_API_URL,
+            params={
+                "query": search_query,
+                "rows": max_results,
+                "filter": f"from-pub-date:{year_from}-01-01,until-pub-date:{year_to}-12-31",
+                "mailto": mailto,
+            },
+            headers={"User-Agent": f"{USER_AGENT} (mailto:{mailto})"},
+        )
+        resp.raise_for_status()
+        return parse_crossref_works(resp.json(), year_from=year_from, year_to=year_to)
+    except Exception:
+        return []
+
+
+async def fetch_europepmc(
+    search_query: str,
+    max_results: int,
+    year_from: int,
+    year_to: int,
+    client: httpx.AsyncClient,
+) -> list[SourceRecord]:
+    """Fetch biomedical & life-science articles from the free Europe PMC REST API."""
+    try:
+        scoped_query = f"({search_query}) AND (PUB_YEAR:[{year_from} TO {year_to}])"
+        resp = await client.get(
+            EUROPEPMC_API_URL,
+            params={
+                "query": scoped_query,
+                "format": "json",
+                "pageSize": max_results,
+                "resultType": "core",
+            },
+            headers={"Accept": "application/json", "User-Agent": USER_AGENT},
+        )
+        resp.raise_for_status()
+        return parse_europepmc_results(resp.json(), year_from=year_from, year_to=year_to)
     except Exception:
         return []
 
@@ -226,26 +438,52 @@ async def search_academic_sources(
     year_from: int,
     year_to: int,
     max_papers: int = 20,
+    domain_tag: str = "general",
     mailto: str = "team@code-blooded.dev",
     enable_network: bool = True,
     client: httpx.AsyncClient | None = None,
 ) -> tuple[list[SourceRecord], dict[str, int], int]:
-    """Query arXiv and OpenAlex concurrently, returning deduplicated records and counts."""
+    """Query free academic connectors concurrently and return deduplicated records."""
     if not enable_network:
-        return [], {"arxiv": 0, "openalex": 0}, 0
+        return [], {"arxiv": 0, "crossref": 0, "europepmc": 0, "openalex": 0}, 0
 
-    per_source = max(5, min(25, max_papers // 2 or 5))
+    per_source = max(5, min(15, max_papers // 3 or 5))
     owns_client = client is None
-    http_client = client or httpx.AsyncClient(timeout=12.0, follow_redirects=True)
+    http_client = client or httpx.AsyncClient(timeout=15.0, follow_redirects=True)
     try:
-        arxiv_recs, openalex_recs = await asyncio.gather(
+        tasks = [
             fetch_arxiv(arxiv_query, per_source, year_from, year_to, http_client),
+            fetch_crossref(openalex_query, per_source, year_from, year_to, http_client, mailto),
             fetch_openalex(openalex_query, per_source, year_from, year_to, http_client, mailto),
-        )
+        ]
+        run_epmc = domain_tag == "biomedical"
+        if run_epmc:
+            tasks.append(
+                fetch_europepmc(openalex_query, per_source, year_from, year_to, http_client)
+            )
+        results = await asyncio.gather(*tasks)
     finally:
         if owns_client:
             await http_client.aclose()
 
-    counts = {"arxiv": len(arxiv_recs), "openalex": len(openalex_recs)}
-    deduped, dup_count = deduplicate_sources(arxiv_recs + openalex_recs)
+    arxiv_recs = results[0]
+    crossref_recs = results[1]
+    openalex_recs = results[2]
+    epmc_recs = results[3] if len(results) > 3 else []
+
+    counts = {
+        "arxiv": len(arxiv_recs),
+        "crossref": len(crossref_recs),
+        "openalex": len(openalex_recs),
+    }
+    if epmc_recs or domain_tag == "biomedical":
+        counts["europepmc"] = len(epmc_recs)
+
+    # Prioritize domain-specific peer-reviewed results first for biomedical queries
+    combined = (
+        epmc_recs + crossref_recs + openalex_recs + arxiv_recs
+        if domain_tag == "biomedical"
+        else arxiv_recs + crossref_recs + openalex_recs + epmc_recs
+    )
+    deduped, dup_count = deduplicate_sources(combined)
     return deduped[:max_papers], counts, dup_count

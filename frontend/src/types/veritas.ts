@@ -1,8 +1,10 @@
 export type SourceProvider =
   | "arxiv"
+  | "openalex"
+  | "crossref"
+  | "europepmc"
   | "semantic_scholar"
   | "pubmed"
-  | "crossref"
   | "uspto"
   | "google_patents";
 

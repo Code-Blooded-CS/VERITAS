@@ -3,16 +3,22 @@
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, HttpUrl
+from pydantic import BaseModel, Field, HttpUrl, model_validator
 
 SourceProvider = Literal[
     "arxiv",
+    "openalex",
+    "crossref",
+    "europepmc",
     "semantic_scholar",
     "pubmed",
-    "crossref",
     "uspto",
     "google_patents",
 ]
+
+
+def _default_sources() -> list[SourceProvider]:
+    return ["arxiv", "openalex", "crossref", "europepmc", "pubmed", "uspto"]
 
 
 class ResearchCreateRequest(BaseModel):
@@ -22,13 +28,18 @@ class ResearchCreateRequest(BaseModel):
     year_from: int = Field(default=2020, ge=1900, le=2030)
     year_to: int = Field(default=2026, ge=1900, le=2030)
     include_patents: bool = True
-    sources: list[SourceProvider] = Field(
-        default_factory=lambda: ["arxiv", "semantic_scholar", "pubmed", "uspto"]
-    )
+    sources: list[SourceProvider] = Field(default_factory=_default_sources)
     human_checkpoint: bool = False
     max_papers: int = Field(default=30, ge=1, le=100)
     max_patents: int = Field(default=15, ge=0, le=50)
     max_critic_loops: int = Field(default=2, ge=0, le=5)
+
+    @model_validator(mode="after")
+    def validate_year_range(self) -> "ResearchCreateRequest":
+        """Ensure start year does not exceed end year."""
+        if self.year_from > self.year_to:
+            raise ValueError("year_from must be less than or equal to year_to")
+        return self
 
 
 class ResearchCreateResponse(BaseModel):
