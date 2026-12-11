@@ -5,18 +5,18 @@
 
 ---
 
-## 1. Alignment with 6-Month Academic Schedule
+## 1. Two-Semester Academic Schedule (7th & 8th Semesters)
 
-This execution plan translates the 6-month milestone table in [synopsis.tex](../synopsis.tex#L240-L260) into concrete engineering phases and verifiable deliverables.
+This execution plan maps the project across **7th Semester (checkpoint before Jan 15, 2027)** and **8th Semester (final graduation defense in June 2027)**, aligned with [synopsis.tex](../synopsis.tex#L240-L260):
 
-| Academic Month | Synopsis Milestone | Engineering Phase | Exit Criteria |
+| Semester Window | Milestone | Engineering Phase | Exit Criteria |
 | :--- | :--- | :--- | :--- |
-| **Month 1** | Requirements & Ontology Setup | **Phase 0 & Phase 1A:** Documentation freeze, repo scaffold, Plausibility Gatekeeper (Wikidata + NCBI) | Docs approved; impossible-premise test suite passes 100% |
-| **Month 2** | Retrieval & Ingestion Pipelines | **Phase 1B & Phase 2:** Academic & Patent connectors, PyMuPDF bbox parser, ChromaDB + BM25 | Live queries return normalized `SourceRecord` + indexed `PDFChunk`s |
-| **Month 3** | Multi-Agent Graph Implementation | **Phase 1C & Phase 2B:** LangGraph `StateGraph`, PRISMA 2020 agent, Synthesizer + Critic loop | End-to-end review loop runs with SSE events & bounded Critic retries |
-| **Month 4** | Verification & IP Guardrails | **Phase 3:** Async HTTP 200 + Crossref auditor, license classifier, n-gram overlap guard | 0% dead links/fake DOIs in output; IP guardrails verified |
-| **Month 5** | Interface & IEEE/ACM Export | **Phase 4:** Next.js 14 Cockpit, split-pane PDF highlighter, D3.js graph, LaTeX/PDF exporter | Click-to-highlight provenance works; IEEE & ACM ZIP compiles cleanly |
-| **Month 6** | Benchmarking & Final Dissertation | **Phase 5:** RAGAS benchmarks, PRISMA 2020 compliance audit, user study, thesis submission | RAGAS faithfulness $\ge 0.88$; final demo & dissertation ready |
+| **7th Sem (Nov–Dec 2026)** | Docs, Scaffold & Gatekeeper | **Phase 0 & Phase 1 (Step 1):** Specs, UML/DFD diagrams, FastAPI/Next.js scaffold, Plausibility Gatekeeper | Repo & CI green; impossible-premise suite passes 100% |
+| **7th Sem (Dec 12 – Jan 15, 2027)** | Working MVP & 7th-Sem Hardcopy | **Phase 1 (Steps 2–5):** PRISMA 2020 agent, arXiv + OpenAlex + Crossref search, HTTP 200 verifier, basic synthesis + Cockpit + 7th-Sem Report | Live demo works end-to-end; printed 7th-Sem report submitted |
+| **8th Sem (Mid-Jan – Feb 2027)** | Deep Retrieval & Patents | **Phase 2:** PubMed, Semantic Scholar, USPTO/Google Patents, PyMuPDF `bbox` parser, ChromaDB + BM25, 4-stage PRISMA funnel | Multi-source papers & patents indexed with PDF `bbox` provenance |
+| **8th Sem (March 2027)** | IP Audit, Critic Loop & Export | **Phase 3:** License classifier, n-gram overlap guard, DeBERTa NLI ($\ge 0.90$) Critic loop, IEEE/ACM LaTeX `.zip` | 0% dead links/fake DOIs; IEEE & ACM bundles compile cleanly |
+| **8th Sem (April 2027)** | Full Cockpit & Async Scaling | **Phase 4:** Celery + Redis checkpoints, Split-Pane PDF `bbox` highlighter, interactive D3.js citation/patent graph | Click-to-highlight PDF viewer & D3 graph complete |
+| **8th Sem (May – June 2027)** | Benchmarking & Final Viva | **Phase 5:** RAGAS benchmarks ($\ge 0.88$ faithfulness), adversarial & link tests, bound dissertation & graduation exam | Evaluation tables & final dissertation defended |
 
 ---
 

@@ -12,9 +12,13 @@ class ResearchState(TypedDict):
     config: dict
     domain_tag: str
     plausibility_verdict: str
+    ontological_evidence: list[dict]
     refutation_summary: str | None
     sub_questions: list[str]
     boolean_queries: list[str]
+    arxiv_search_query: str
+    openalex_search_query: str
+    active_connectors: list[str]
     inclusion_criteria: list[str]
     exclusion_criteria: list[str]
     raw_sources: Annotated[list[dict], add]

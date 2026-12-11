@@ -1,30 +1,75 @@
-"""LangGraph StateGraph skeleton for VERITAS (Phase 0 scaffold)."""
+"""LangGraph StateGraph for VERITAS (Plausibility -> PRISMA -> Discovery)."""
 
 from langgraph.graph import END, START, StateGraph
 
+from app.agents.plausibility import run_plausibility_check
+from app.agents.prisma import build_prisma_plan
+from app.connectors.academic import search_academic_sources
+from app.core.config import get_settings
 from app.graph.state import ResearchState
+from app.schemas.research import PRISMAFunnelMetrics
 
 
-def plausibility_node(state: ResearchState) -> dict:
-    """Phase 0 stub: marks valid scaffold queries plausible (replaced in Phase 1)."""
+async def plausibility_node(state: ResearchState) -> dict:
+    """Agent 1: Validate premise against Wikidata, NCBI Taxonomy, and axioms."""
+    enable_network = bool(state.get("config", {}).get("enable_network", True))
+    res = await run_plausibility_check(state["query"], enable_network=enable_network)
     return {
-        "domain_tag": "general",
-        "plausibility_verdict": "plausible",
-        "refutation_summary": None,
+        "domain_tag": res.domain_tag,
+        "plausibility_verdict": res.verdict,
+        "ontological_evidence": [e.to_dict() for e in res.evidence],
+        "refutation_summary": res.refutation_summary,
     }
 
 
 def prisma_node(state: ResearchState) -> dict:
-    """Phase 0 stub: prepares initial PRISMA query structure."""
-    query = state["query"]
+    """Agent 2: Generate PRISMA 2020 Boolean queries, sub-questions, and screening rules."""
+    cfg = state.get("config", {})
+    plan = build_prisma_plan(
+        query=state["query"],
+        domain_tag=state.get("domain_tag", "general"),
+        year_from=int(cfg.get("year_from", 2020)),
+        year_to=int(cfg.get("year_to", 2026)),
+        requested_sources=cfg.get("sources"),
+    )
     return {
-        "sub_questions": [f"What are the primary methods and empirical gaps in {query}?"],
-        "boolean_queries": [f'"{query}"'],
-        "inclusion_criteria": [
-            f"Published between {state['config'].get('year_from', 2020)} "
-            f"and {state['config'].get('year_to', 2026)}"
-        ],
-        "exclusion_criteria": ["Unverified links or mismatched Crossref DOIs"],
+        "active_connectors": plan.active_connectors,
+        "sub_questions": plan.sub_questions,
+        "boolean_queries": plan.boolean_queries,
+        "arxiv_search_query": plan.arxiv_search_query,
+        "openalex_search_query": plan.openalex_search_query,
+        "inclusion_criteria": plan.inclusion_criteria,
+        "exclusion_criteria": plan.exclusion_criteria,
+    }
+
+
+async def discovery_node(state: ResearchState) -> dict:
+    """Agent 3: Concurrently retrieve and deduplicate academic works from arXiv + OpenAlex."""
+    cfg = state.get("config", {})
+    enable_network = bool(cfg.get("enable_network", True))
+    settings = get_settings()
+
+    records, counts, dup_count = await search_academic_sources(
+        arxiv_query=state.get("arxiv_search_query") or state["query"],
+        openalex_query=state.get("openalex_search_query") or state["query"],
+        year_from=int(cfg.get("year_from", 2020)),
+        year_to=int(cfg.get("year_to", 2026)),
+        max_papers=int(cfg.get("max_papers", 20)),
+        mailto=settings.crossref_mailto,
+        enable_network=enable_network,
+    )
+
+    total_raw = sum(counts.values())
+    metrics = PRISMAFunnelMetrics(
+        identified_by_source=counts,
+        total_identified=total_raw,
+        duplicates_removed=dup_count,
+        records_screened=len(records),
+        total_included=len(records),
+    )
+    return {
+        "raw_sources": [r.model_dump(mode="json") for r in records],
+        "prisma_metrics": metrics.model_dump(),
     }
 
 
@@ -36,10 +81,11 @@ def route_after_plausibility(state: ResearchState) -> str:
 
 
 def build_veritas_graph():
-    """Compile the Phase 0 LangGraph skeleton ready for Phase 1 agent nodes."""
+    """Compile the automated VERITAS LangGraph workflow."""
     builder = StateGraph(ResearchState)
     builder.add_node("plausibility", plausibility_node)
     builder.add_node("prisma", prisma_node)
+    builder.add_node("discovery", discovery_node)
 
     builder.add_edge(START, "plausibility")
     builder.add_conditional_edges(
@@ -47,5 +93,6 @@ def build_veritas_graph():
         route_after_plausibility,
         {"prisma": "prisma", END: END},
     )
-    builder.add_edge("prisma", END)
+    builder.add_edge("prisma", "discovery")
+    builder.add_edge("discovery", END)
     return builder.compile()

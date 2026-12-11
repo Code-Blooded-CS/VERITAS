@@ -1,6 +1,5 @@
 """Research job lifecycle, SSE telemetry, and graph endpoints."""
 
-import asyncio
 import json
 from uuid import uuid4
 
@@ -68,9 +67,13 @@ async def _run_scaffold_pipeline(job_id: str, req: ResearchCreateRequest) -> Non
             "config": req.model_dump(),
             "domain_tag": "general",
             "plausibility_verdict": "pending",
+            "ontological_evidence": [],
             "refutation_summary": None,
             "sub_questions": [],
             "boolean_queries": [],
+            "arxiv_search_query": "",
+            "openalex_search_query": "",
+            "active_connectors": [],
             "inclusion_criteria": [],
             "exclusion_criteria": [],
             "raw_sources": [],
@@ -83,11 +86,14 @@ async def _run_scaffold_pipeline(job_id: str, req: ResearchCreateRequest) -> Non
             "loop_count": 0,
         }
 
-        result = await asyncio.to_thread(graph.invoke, initial_state)
+        result = await graph.ainvoke(initial_state)
 
         job.domain_tag = result.get("domain_tag")
         job.plausibility_verdict = result.get("plausibility_verdict")
         job.refutation_summary = result.get("refutation_summary")
+        evidence = result.get("ontological_evidence", [])
+        raw_sources = result.get("raw_sources", [])
+        prisma_data = result.get("prisma_metrics") or PRISMAFunnelMetrics().model_dump()
 
         await event_bus.publish(
             job_id,
@@ -96,12 +102,19 @@ async def _run_scaffold_pipeline(job_id: str, req: ResearchCreateRequest) -> Non
             {
                 "verdict": job.plausibility_verdict,
                 "domain_tag": job.domain_tag,
+                "evidence": evidence,
                 "refutation_summary": job.refutation_summary,
             },
         )
 
         if job.plausibility_verdict == "refuted":
             job.status = "refuted"
+            await event_bus.publish(
+                job_id,
+                "completed",
+                "plausibility",
+                {"status": "refuted", "refutation_summary": job.refutation_summary},
+            )
         elif req.human_checkpoint:
             job.status = "awaiting_approval"
             await event_bus.publish(
@@ -116,23 +129,67 @@ async def _run_scaffold_pipeline(job_id: str, req: ResearchCreateRequest) -> Non
                 },
             )
         else:
+            for item in raw_sources:
+                db.add(
+                    SourceORM(
+                        id=item["source_id"],
+                        job_id=job_id,
+                        source_type=item["source_type"],
+                        provider=item["provider"],
+                        doi_or_patent_id=item.get("doi") or item.get("patent_number"),
+                        title=item["title"],
+                        authors_json=item.get("authors_or_assignees", []),
+                        year=item.get("year"),
+                        venue_or_office=item.get("venue_or_office"),
+                        url=str(item["url"]),
+                        pdf_url=str(item["pdf_url"]) if item.get("pdf_url") else None,
+                        abstract=item.get("abstract", ""),
+                        verification_status=item.get("verification_status", "pending"),
+                        license_tag=item.get("license_tag", "Unknown"),
+                        prisma_stage=item.get("prisma_stage", "identified"),
+                    )
+                )
+
             job.status = "completed"
-            job.prisma_json = PRISMAFunnelMetrics().model_dump()
+            job.prisma_json = prisma_data
+            await event_bus.publish(job_id, "prisma_updated", "discovery", prisma_data)
+
             sub_q_md = "\n".join(f"- {q}" for q in result.get("sub_questions", []))
+            bool_md = "\n".join(f"- `{b}`" for b in result.get("boolean_queries", []))
+            ev_md = (
+                "\n".join(
+                    f"- **{e['source']}** (`{e['identifier']}`): {e['label']} — {e['detail']}"
+                    for e in evidence
+                )
+                or "- Passed scientific plausibility checks."
+            )
+            src_md = (
+                "\n".join(
+                    f"{idx}. **{s['title']}** ({s.get('year') or 'n.d.'}) — "
+                    f"[{s['provider']}]({s['url']})"
+                    for idx, s in enumerate(raw_sources[:15], start=1)
+                )
+                or "- No matching papers retrieved in this window."
+            )
             job.report_md = (
-                f"# VERITAS Research Scaffold Report\n\n"
+                f"# VERITAS Automated Research Summary\n\n"
                 f"**Query:** {req.query}\n\n"
                 f"**Domain:** `{job.domain_tag}` | "
-                f"**Plausibility:** `{job.plausibility_verdict}`\n\n"
-                f"### PRISMA Sub-Questions\n{sub_q_md}\n\n"
-                "*Phase 0 scaffold pipeline completed. "
-                "Academic/patent retrieval agents will plug in during Phase 1.*"
+                f"**Plausibility:** `{job.plausibility_verdict}` | "
+                f"**Identified:** {prisma_data.get('total_identified', 0)} | "
+                f"**Deduplicated:** {len(raw_sources)}\n\n"
+                f"### 1. Ontological Grounding (Agent 1)\n{ev_md}\n\n"
+                f"### 2. PRISMA 2020 Protocol (Agent 2)\n"
+                f"**Sub-Questions:**\n{sub_q_md}\n\n"
+                f"**Boolean Matrix:**\n{bool_md}\n\n"
+                f"### 3. Retrieved Literature (Agent 3: arXiv + OpenAlex)\n{src_md}\n\n"
+                "*Next step (Step 3): Zero-Trust HTTP 200 & Crossref DOI verification.*"
             )
             await event_bus.publish(
                 job_id,
                 "completed",
                 "finalize",
-                {"status": "completed", "message": "Scaffold pipeline finished"},
+                {"status": "completed", "message": "Automated discovery finished"},
             )
 
         await _record_audit(
@@ -282,7 +339,8 @@ async def get_citation_graph(
     src_rows = (
         await db.execute(
             select(SourceORM).where(
-                SourceORM.job_id == job_id, SourceORM.verification_status == "verified"
+                SourceORM.job_id == job_id,
+                SourceORM.verification_status != "purged",
             )
         )
     ).scalars().all()
@@ -298,7 +356,7 @@ async def get_citation_graph(
                 label=row.title,
                 node_type="patent" if row.source_type == "patent" else "academic",
                 year=row.year,
-                verified=True,
+                verified=row.verification_status == "verified",
             )
         )
         for author in (row.authors_json or [])[:3]:

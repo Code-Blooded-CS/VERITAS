@@ -8,8 +8,14 @@ from app.main import app
 
 
 @pytest.mark.asyncio
-async def test_create_and_fetch_research_job():
+async def test_create_and_fetch_research_job(monkeypatch):
     await init_db()
+
+    async def fake_search(*_args, **_kwargs):
+        return [], {"arxiv": 0, "openalex": 0}, 0
+
+    monkeypatch.setattr("app.graph.workflow.search_academic_sources", fake_search)
+
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         create_resp = await client.post(
             "/api/v1/research",
