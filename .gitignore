@@ -26,6 +26,8 @@ venv/
 ENV/
 *.db
 *.sqlite3
+.coverage
+htmlcov/
 
 # Node / Next.js
 node_modules/
