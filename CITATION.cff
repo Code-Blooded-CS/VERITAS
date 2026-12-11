@@ -1,0 +1,24 @@
+cff-version: 1.2.0
+message: "If you reference or build upon VERITAS in academic work, please cite it using the metadata below."
+title: "VERITAS: Verified Evidence-Based Research, IP & Autonomous Synthesis System"
+type: software
+authors:
+  - family-names: "Jana"
+    given-names: "Pritam"
+  - family-names: "Singh"
+    given-names: "Sachin Kumar"
+  - family-names: "Ojha"
+    given-names: "Rohit Kumar"
+  - family-names: "Jha"
+    given-names: "Sagar"
+  - family-names: "Raj"
+    given-names: "Bhaskar"
+repository-code: "https://github.com/Code-Blooded-CS/VERITAS"
+license: MIT
+keywords:
+  - multi-agent-systems
+  - prisma-2020
+  - systematic-review
+  - citation-verification
+  - patent-landscaping
+  - langgraph

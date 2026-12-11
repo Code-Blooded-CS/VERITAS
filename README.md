@@ -3,6 +3,7 @@
 # 🔬 VERITAS
 ### **Verified Evidence-Based Research, IP & Autonomous Synthesis System**
 
+[![VERITAS CI](https://github.com/Code-Blooded-CS/VERITAS/actions/workflows/ci.yml/badge.svg)](https://github.com/Code-Blooded-CS/VERITAS/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.10+-3776AB.svg?logo=python&logoColor=white)](https://python.org)
 [![FastAPI](https://img.shields.io/badge/Backend-FastAPI-009688.svg?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
@@ -120,16 +121,16 @@ git clone https://github.com/Code-Blooded-CS/VERITAS.git
 cd VERITAS
 ```
 
-### 2. Backend Setup *(available after Phase 0 scaffolding)*
+### 2. Backend Setup
 ```bash
 cd backend
-python -m venv venv
-# Windows: .\venv\Scripts\activate  |  Linux/macOS: source venv/bin/activate
+python -m venv .venv
+# Windows: .\.venv\Scripts\activate  |  Linux/macOS: source .venv/bin/activate
 pip install -r requirements.txt
 uvicorn app.main:app --reload --port 8000
 ```
 
-### 3. Frontend Setup *(available after Phase 0 scaffolding)*
+### 3. Frontend Setup
 ```bash
 cd ../frontend
 npm install
@@ -140,8 +141,12 @@ Open [http://localhost:3000](http://localhost:3000) to access the VERITAS Resear
 
 ---
 
-## 🌿 Contributing & License
+## 🌿 Community, Governance & License
 
-We follow trunk-based development with feature branches (`feature/<module>-<desc>`) and peer-reviewed PRs. See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
-
-Licensed under the **MIT License** — see [LICENSE](LICENSE) for details.
+- **FAQ:** Plain-language answers for evaluators and visitors in [FAQ.md](FAQ.md)
+- **Changelog:** Release & milestone history in [CHANGELOG.md](CHANGELOG.md)
+- **Contributing:** Trunk-based workflow and PR guidelines in [CONTRIBUTING.md](CONTRIBUTING.md)
+- **Code of Conduct:** Community standards in [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
+- **Security:** Responsible vulnerability reporting in [SECURITY.md](SECURITY.md)
+- **Citation:** Academic citation metadata in [CITATION.cff](CITATION.cff)
+- **License:** MIT License — see [LICENSE](LICENSE) for details.
