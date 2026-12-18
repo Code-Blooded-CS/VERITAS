@@ -34,7 +34,7 @@ def create_app() -> FastAPI:
     )
     app.include_router(api_router)
 
-    @app.get("/", tags=["root"])
+    @app.api_route("/", methods=["GET", "HEAD"], tags=["root"])
     async def root() -> dict[str, str]:
         """Return basic service metadata for root URL health probes."""
         return {

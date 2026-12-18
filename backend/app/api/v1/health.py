@@ -10,7 +10,7 @@ from app.db.session import get_db
 router = APIRouter(tags=["health"])
 
 
-@router.get("/health")
+@router.api_route("/health", methods=["GET", "HEAD"])
 async def health_check(db: AsyncSession = Depends(get_db)) -> dict:
     """Return service, database, and configured provider status."""
     settings = get_settings()

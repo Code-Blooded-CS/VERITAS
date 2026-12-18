@@ -41,7 +41,9 @@ async def test_health_endpoint():
     await init_db()
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         resp = await client.get("/api/v1/health")
+        head_resp = await client.head("/api/v1/health")
     assert resp.status_code == 200
+    assert head_resp.status_code == 200
     body = resp.json()
     assert body["status"] == "ok"
     assert body["database"] == "connected"
