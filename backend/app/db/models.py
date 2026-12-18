@@ -49,6 +49,7 @@ class SourceORM(Base):
     title: Mapped[str] = mapped_column(Text, nullable=False)
     authors_json: Mapped[list] = mapped_column(JSON, default=list)
     year: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    citation_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     venue_or_office: Mapped[str | None] = mapped_column(String(256), nullable=True)
     url: Mapped[str] = mapped_column(Text, nullable=False)
     pdf_url: Mapped[str | None] = mapped_column(Text, nullable=True)

@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.synthesizer import generate_bibtex
+from app.connectors.academic import apply_prisma_constraints
 from app.core.events import event_bus
 from app.db.models import AuditEventORM, ClaimORM, ResearchJobORM, SourceORM
 from app.db.session import AsyncSessionLocal, get_db
@@ -97,6 +98,7 @@ async def _persist_discovery_and_complete(
                 title=item["title"],
                 authors_json=item.get("authors_or_assignees", []),
                 year=item.get("year"),
+                citation_count=item.get("citation_count"),
                 venue_or_office=item.get("venue_or_office"),
                 url=str(item["url"]),
                 pdf_url=str(item["pdf_url"]) if item.get("pdf_url") else None,
@@ -309,6 +311,7 @@ async def get_research_job(
             title=row.title,
             authors_or_assignees=row.authors_json or [],
             year=row.year,
+            citation_count=row.citation_count,
             venue_or_office=row.venue_or_office,
             doi=row.doi_or_patent_id if row.source_type == "academic" else None,
             patent_number=row.doi_or_patent_id if row.source_type == "patent" else None,
@@ -326,6 +329,9 @@ async def get_research_job(
         )
         for row in src_rows
     ]
+    sort_by = str((job.config_json or {}).get("sort_by") or "relevance")
+    if sort_by in {"most_cited", "newest"}:
+        sources, _ = apply_prisma_constraints(sources, sort_by=sort_by)
 
     claims = [
         VerifiedClaim(
@@ -497,6 +503,7 @@ async def export_research_bundle(
                 title=r.title,
                 authors_or_assignees=r.authors_json or [],
                 year=r.year,
+                citation_count=r.citation_count,
                 venue_or_office=r.venue_or_office,
                 doi=r.doi_or_patent_id if r.source_type == "academic" else None,
                 patent_number=r.doi_or_patent_id if r.source_type == "patent" else None,

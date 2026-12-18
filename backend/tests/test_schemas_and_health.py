@@ -2,10 +2,16 @@
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from pydantic import ValidationError
 
 from app.db.session import init_db
 from app.main import app
-from app.schemas.research import PRISMAFunnelMetrics, SourceRecord, VerifiedClaim
+from app.schemas.research import (
+    PRISMAFunnelMetrics,
+    ResearchCreateRequest,
+    SourceRecord,
+    VerifiedClaim,
+)
 
 
 def test_canonical_schemas_validate():
@@ -34,6 +40,19 @@ def test_canonical_schemas_validate():
     assert source.verification_status == "verified"
     assert claim.min_entailment >= 0.90
     assert metrics.total_included == 4
+
+    req = ResearchCreateRequest(
+        query="federated learning",
+        sort_by="most_cited",
+        min_citations=25,
+        open_access_only=True,
+        english_only=True,
+    )
+    assert req.sort_by == "most_cited"
+    assert req.min_citations == 25
+
+    with pytest.raises(ValidationError):
+        ResearchCreateRequest(query="federated learning", min_citations=-5)
 
 
 @pytest.mark.asyncio

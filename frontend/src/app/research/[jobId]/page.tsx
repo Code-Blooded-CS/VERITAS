@@ -318,7 +318,7 @@ export default function ResearchCockpitPage() {
             )}
 
             {job.prisma_metrics && (
-              <div className="mt-4 grid grid-cols-2 gap-3 border-t border-slate-100 pt-4 sm:grid-cols-4">
+              <div className="mt-4 grid grid-cols-2 gap-3 border-t border-slate-100 pt-4 sm:grid-cols-5">
                 <div className="rounded-xl bg-slate-50 p-3">
                   <p className="text-xs text-slate-500">Identified</p>
                   <p className="text-lg font-bold text-slate-900">
@@ -329,6 +329,12 @@ export default function ResearchCockpitPage() {
                   <p className="text-xs text-slate-500">Duplicates Removed</p>
                   <p className="text-lg font-bold text-slate-900">
                     {job.prisma_metrics.duplicates_removed}
+                  </p>
+                </div>
+                <div className="rounded-xl bg-amber-50 p-3">
+                  <p className="text-xs text-amber-700">Screened Out</p>
+                  <p className="text-lg font-bold text-amber-900">
+                    {job.prisma_metrics.excluded_screening}
                   </p>
                 </div>
                 <div className="rounded-xl bg-red-50 p-3">
@@ -534,6 +540,11 @@ export default function ResearchCockpitPage() {
                         </a>
 
                         <div className="flex flex-wrap items-center gap-1.5">
+                          {src.citation_count !== null && (
+                            <span className="inline-flex items-center rounded-full bg-indigo-50 px-2.5 py-0.5 text-xs font-medium text-indigo-800">
+                              Citations: {src.citation_count}
+                            </span>
+                          )}
                           {isVerified && (
                             <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-medium text-emerald-800">
                               <ShieldCheck className="h-3.5 w-3.5" />

@@ -73,6 +73,11 @@ def build_prisma_plan(
     year_to: int = 2026,
     requested_sources: list[str] | None = None,
     ontological_evidence: list[dict] | None = None,
+    *,
+    sort_by: str = "relevance",
+    min_citations: int = 0,
+    open_access_only: bool = False,
+    english_only: bool = False,
 ) -> PRISMAPlan:
     """Generate PRISMA 2020 sub-questions, Boolean queries, and screening rules."""
     clean_topic = query.strip()
@@ -129,11 +134,28 @@ def build_prisma_plan(
         "Peer-reviewed article, preprint, or registered technical specification",
         "Substantive title and abstract alignment with the research topic",
     ]
+    if min_citations > 0:
+        inclusion_criteria.append(f"Minimum citation count >= {min_citations}")
+    if open_access_only:
+        inclusion_criteria.append("Open-Access license or verified OA PDF link required")
+    if english_only:
+        inclusion_criteria.append("English-language publications only")
+    if sort_by == "most_cited":
+        inclusion_criteria.append("Ranked by highest reported citation count")
+    elif sort_by == "newest":
+        inclusion_criteria.append("Ranked by newest publication year")
+
     exclusion_criteria = [
         "Duplicate record across academic or patent indices",
         "Unverified URL, HTTP != 200, or mismatched Crossref metadata",
         "Insufficient methodological or empirical detail",
     ]
+    if min_citations > 0:
+        exclusion_criteria.append(f"Citation count below {min_citations} or unreported")
+    if open_access_only:
+        exclusion_criteria.append("Closed-access records without verifiable OA license or PDF")
+    if english_only:
+        exclusion_criteria.append("Non-English language metadata or non-Latin script records")
 
     return PRISMAPlan(
         domain_tag=domain_tag,

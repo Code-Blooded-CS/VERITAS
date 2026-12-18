@@ -6,6 +6,7 @@ from httpx import ASGITransport, AsyncClient
 
 from app.agents.prisma import build_prisma_plan
 from app.connectors.academic import (
+    apply_prisma_constraints,
     deduplicate_sources,
     parse_arxiv_atom,
     parse_crossref_works,
@@ -55,6 +56,8 @@ SAMPLE_OPENALEX_JSON = {
             "doi": "https://doi.org/10.1000/test.2024.2",
             "title": "Feline Genomics and Domestic Cat Evolution",
             "publication_year": 2024,
+            "cited_by_count": 42,
+            "language": "en",
             "primary_location": {
                 "landing_page_url": "https://example.org/cat-genomics",
                 "source": {"display_name": "Genome Biology"},
@@ -162,6 +165,8 @@ async def test_api_runs_automated_pipeline_and_builds_graph(monkeypatch):
         assert body["status"] == "completed"
         assert body["prisma_metrics"]["total_identified"] == 2
         assert len(body["sources"]) == 2
+        citations = {s["title"]: s["citation_count"] for s in body["sources"]}
+        assert citations["Feline Genomics and Domestic Cat Evolution"] == 42
         assert "Feline Genomics" in (body["report_markdown"] or "")
 
         graph_resp = await client.get(f"/api/v1/research/{job_id}/graph")
@@ -210,6 +215,8 @@ def test_crossref_europepmc_and_biomedical_prisma_enrichment():
                     "DOI": "10.1000/felis.1",
                     "title": ["Genomic Diversity in Felis catus"],
                     "issued": {"date-parts": [[2025]]},
+                    "is-referenced-by-count": 19,
+                    "language": "en",
                     "author": [{"given": "Jane", "family": "Doe"}],
                     "container-title": ["Nature Genetics"],
                     "abstract": "<jats:p>Feline study.</jats:p>",
@@ -221,6 +228,7 @@ def test_crossref_europepmc_and_biomedical_prisma_enrichment():
     cr_recs = parse_crossref_works(cr_payload, 2020, 2026)
     assert len(cr_recs) == 1
     assert cr_recs[0].provider == "crossref"
+    assert cr_recs[0].citation_count == 19
     assert cr_recs[0].license_tag == "CC-BY"
     assert cr_recs[0].abstract == "Feline study."
 
@@ -232,6 +240,8 @@ def test_crossref_europepmc_and_biomedical_prisma_enrichment():
                     "pubYear": "2024",
                     "doi": "10.1000/felis.2",
                     "pmcid": "PMC123456",
+                    "citedByCount": 7,
+                    "language": "eng",
                     "authorString": "A Smith, B Jones",
                     "journalTitle": "BMC Biology",
                     "abstractText": "Retinal pathways in domestic cats.",
@@ -243,4 +253,73 @@ def test_crossref_europepmc_and_biomedical_prisma_enrichment():
     epmc_recs = parse_europepmc_results(epmc_payload, 2020, 2026)
     assert len(epmc_recs) == 1
     assert epmc_recs[0].provider == "europepmc"
+    assert epmc_recs[0].citation_count == 7
     assert str(epmc_recs[0].pdf_url).endswith("PMC123456&blobtype=pdf")
+
+
+def test_prisma_constraints_filter_and_citation_ranking():
+    oa_recs = parse_openalex_works(
+        {
+            "results": [
+                {
+                    "id": "https://openalex.org/W1",
+                    "title": "Low Citation Recent Study",
+                    "publication_year": 2026,
+                    "cited_by_count": 2,
+                    "language": "en",
+                    "primary_location": {"landing_page_url": "https://example.org/1"},
+                    "open_access": {"oa_status": "closed", "oa_url": None},
+                    "authorships": [],
+                },
+                {
+                    "id": "https://openalex.org/W2",
+                    "title": "High Citation Landmark Study",
+                    "publication_year": 2022,
+                    "cited_by_count": 150,
+                    "language": "en",
+                    "primary_location": {"landing_page_url": "https://example.org/2"},
+                    "open_access": {"oa_status": "gold", "oa_url": "https://example.org/2.pdf"},
+                    "authorships": [],
+                },
+                {
+                    "id": "https://openalex.org/W3",
+                    "title": "Исследование машинного обучения",
+                    "publication_year": 2025,
+                    "cited_by_count": 80,
+                    "primary_location": {"landing_page_url": "https://example.org/3"},
+                    "open_access": {"oa_status": "gold", "oa_url": "https://example.org/3.pdf"},
+                    "authorships": [],
+                },
+            ]
+        },
+        2020,
+        2026,
+    )
+
+    filtered, screened_out = apply_prisma_constraints(
+        oa_recs,
+        min_citations=10,
+        open_access_only=True,
+        english_only=True,
+        sort_by="most_cited",
+    )
+    assert screened_out == 2
+    assert len(filtered) == 1
+    assert filtered[0].title == "High Citation Landmark Study"
+
+    newest_sorted, _ = apply_prisma_constraints(oa_recs, sort_by="newest")
+    assert newest_sorted[0].year == 2026
+
+    plan = build_prisma_plan(
+        "cat",
+        domain_tag="biomedical",
+        sort_by="most_cited",
+        min_citations=10,
+        open_access_only=True,
+        english_only=True,
+    )
+    joined_inc = " | ".join(plan.inclusion_criteria)
+    assert "Minimum citation count >= 10" in joined_inc
+    assert "Open-Access license" in joined_inc
+    assert "English-language" in joined_inc
+    assert "highest reported citation count" in joined_inc

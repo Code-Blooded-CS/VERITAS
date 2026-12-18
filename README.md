@@ -54,7 +54,7 @@ flowchart LR
 ## 🚀 Key Features
 
 - 🧠 **Ontological Plausibility Gatekeeper** — Screens prompts against Wikidata SPARQL and NCBI Taxonomy before spending retrieval budget.
-- 📋 **PRISMA 2020 Systematic Review Engine** — Generates Boolean query matrices, enforces inclusion/exclusion rules, and logs a full 4-stage audit trail.
+- 📋 **PRISMA 2020 Systematic Review Engine** — Generates Boolean query matrices, enforces citation thresholds (`min_citations`), ranking (`most_cited`, `newest`, `relevance`), Open-Access PDF and English-only constraints, and logs a full 4-stage audit trail with `Screened Out` counts.
 - 🌐 **Dual Literature & Patent Landscaping** — Searches scholarly indices (arXiv, Semantic Scholar, PubMed, Crossref) concurrently with USPTO PatentsView and Google Patents.
 - 🔒 **Zero-Trust Link & IP Verifier** — Runs asynchronous `aiohttp` HTTP 200 checks, Crossref metadata matching, license tagging, and fair-use overlap checks.
 - 🎛️ **Interactive Research Cockpit** — Next.js 14 interface with live SSE agent telemetry, a split-pane PDF provenance highlighter (`bbox`), and a D3.js citation network.
@@ -65,7 +65,7 @@ flowchart LR
 ## 📚 Documentation
 
 > [!NOTE]
-> **Project Status (Phase 1 Working Prototype Live):** The closed-loop vertical slice (Plausibility Gatekeeper, PRISMA 2020 Protocol, free arXiv/Crossref/Europe PMC/OpenAlex discovery, Zero-Trust HTTP 200 & Crossref audit, grounded claims + Critic loop, and `.bib`/`.md` export) is live on [Vercel](https://veritas-kappa-five.vercel.app) and [Render](https://veritas-backend-g5mj.onrender.com/docs). Phases 2–5 continue under the two-semester [Execution Plan](docs/05-EXECUTION-PLAN.md).
+> **Project Status (Phase 1 Working Prototype Live):** The closed-loop vertical slice (Plausibility Gatekeeper, PRISMA 2020 Protocol with citation ranking and constraint filters, free arXiv/Crossref/Europe PMC/OpenAlex discovery with citation counts, Zero-Trust HTTP 200 & Crossref audit, grounded claims + Critic loop, and `.bib`/`.md` export) is live on [Vercel](https://veritas-kappa-five.vercel.app) and [Render](https://veritas-backend-g5mj.onrender.com/docs). Phases 2–5 continue under the two-semester [Execution Plan](docs/05-EXECUTION-PLAN.md).
 
 | Document | Focus |
 | :--- | :--- |

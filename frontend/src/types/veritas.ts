@@ -8,6 +8,8 @@ export type SourceProvider =
   | "uspto"
   | "google_patents";
 
+export type SortByMode = "relevance" | "most_cited" | "newest";
+
 export interface ResearchCreatePayload {
   query: string;
   year_from: number;
@@ -18,6 +20,10 @@ export interface ResearchCreatePayload {
   max_papers: number;
   max_patents: number;
   max_critic_loops: number;
+  sort_by?: SortByMode;
+  min_citations?: number;
+  open_access_only?: boolean;
+  english_only?: boolean;
 }
 
 export interface ResearchCreateResponse {
@@ -33,6 +39,7 @@ export interface SourceRecord {
   title: string;
   authors_or_assignees: string[];
   year: number | null;
+  citation_count: number | null;
   venue_or_office: string | null;
   doi: string | null;
   patent_number: string | null;

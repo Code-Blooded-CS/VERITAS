@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { AlertTriangle, Search, ShieldCheck, Sparkles } from "lucide-react";
 import { createResearchJob, getHealthStatus } from "@/lib/api";
-import type { SourceProvider } from "@/types/veritas";
+import type { SortByMode, SourceProvider } from "@/types/veritas";
 
 const EXAMPLE_PROMPTS = [
   "Federated learning for privacy-preserving medical image segmentation",
@@ -33,6 +33,10 @@ export default function QueryStudioPage() {
     "openalex",
   ]);
   const [humanCheckpoint, setHumanCheckpoint] = useState(false);
+  const [sortBy, setSortBy] = useState<SortByMode>("relevance");
+  const [minCitations, setMinCitations] = useState(0);
+  const [openAccessOnly, setOpenAccessOnly] = useState(false);
+  const [englishOnly, setEnglishOnly] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [apiOnline, setApiOnline] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -65,6 +69,10 @@ export default function QueryStudioPage() {
         max_papers: 20,
         max_patents: 15,
         max_critic_loops: 2,
+        sort_by: sortBy,
+        min_citations: Math.max(0, Number.isFinite(minCitations) ? minCitations : 0),
+        open_access_only: openAccessOnly,
+        english_only: englishOnly,
       });
       router.push(`/research/${res.job_id}`);
     } catch (err) {
@@ -198,6 +206,63 @@ export default function QueryStudioPage() {
                   </button>
                 );
               })}
+            </div>
+          </div>
+        </div>
+
+        <div className="mt-5 grid gap-4 border-t border-slate-100 pt-5 sm:grid-cols-2">
+          <div>
+            <span className="block text-xs font-semibold uppercase tracking-wide text-slate-500">
+              Ranking &amp; Citation Filter
+            </span>
+            <div className="mt-2 flex flex-wrap items-center gap-3">
+              <select
+                aria-label="Sort papers by"
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as SortByMode)}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-800"
+              >
+                <option value="relevance">Sort: Relevance (Balanced)</option>
+                <option value="most_cited">Sort: Most Cited</option>
+                <option value="newest">Sort: Newest First</option>
+              </select>
+              <label className="flex items-center gap-2 text-xs font-medium text-slate-600">
+                <span>Min Citations</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={100000}
+                  value={minCitations}
+                  onChange={(e) => setMinCitations(Math.max(0, Number(e.target.value) || 0))}
+                  className="w-20 rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm text-slate-900"
+                />
+              </label>
+            </div>
+          </div>
+
+          <div>
+            <span className="block text-xs font-semibold uppercase tracking-wide text-slate-500">
+              PRISMA Constraints
+            </span>
+            <div className="mt-2.5 flex flex-wrap items-center gap-4">
+              <label className="flex items-center gap-2 text-sm text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={openAccessOnly}
+                  onChange={(e) => setOpenAccessOnly(e.target.checked)}
+                  className="rounded border-slate-300"
+                />
+                Open-Access PDF / OA only
+              </label>
+              <label className="flex items-center gap-2 text-sm text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={englishOnly}
+                  onChange={(e) => setEnglishOnly(e.target.checked)}
+                  className="rounded border-slate-300"
+                />
+                English only
+              </label>
             </div>
           </div>
         </div>

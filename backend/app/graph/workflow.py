@@ -9,7 +9,11 @@ from app.agents.critic import evaluate_draft
 from app.agents.plausibility import run_plausibility_check
 from app.agents.prisma import build_prisma_plan
 from app.agents.synthesizer import synthesize_verified_corpus
-from app.connectors.academic import _normalize_title, search_academic_sources
+from app.connectors.academic import (
+    _normalize_title,
+    apply_prisma_constraints,
+    search_academic_sources,
+)
 from app.core.config import get_settings
 from app.graph.state import ResearchState
 from app.schemas.research import PRISMAFunnelMetrics, SourceRecord, VerifiedClaim
@@ -38,6 +42,10 @@ def prisma_node(state: ResearchState) -> dict:
         year_to=int(cfg.get("year_to", 2026)),
         requested_sources=cfg.get("sources"),
         ontological_evidence=state.get("ontological_evidence"),
+        sort_by=str(cfg.get("sort_by", "relevance")),
+        min_citations=int(cfg.get("min_citations", 0)),
+        open_access_only=bool(cfg.get("open_access_only", False)),
+        english_only=bool(cfg.get("english_only", False)),
     )
     return {
         "active_connectors": plan.active_connectors,
@@ -61,6 +69,7 @@ async def discovery_node(state: ResearchState) -> dict:
     arxiv_q = gap_queries[0] if gap_queries else (state.get("arxiv_search_query") or state["query"])
     oa_q = gap_queries[0] if gap_queries else (state.get("openalex_search_query") or state["query"])
 
+    constraint_metrics: dict[str, int] = {}
     records, counts, dup_count = await search_academic_sources(
         arxiv_query=arxiv_q,
         openalex_query=oa_q,
@@ -70,6 +79,11 @@ async def discovery_node(state: ResearchState) -> dict:
         domain_tag=state.get("domain_tag", "general"),
         mailto=settings.crossref_mailto,
         enable_network=enable_network,
+        sort_by=str(cfg.get("sort_by", "relevance")),
+        min_citations=int(cfg.get("min_citations", 0)),
+        open_access_only=bool(cfg.get("open_access_only", False)),
+        english_only=bool(cfg.get("english_only", False)),
+        metrics_out=constraint_metrics,
     )
 
     # Deduplicate newly retrieved records against prior loops in raw_sources
@@ -101,6 +115,9 @@ async def discovery_node(state: ResearchState) -> dict:
         purged_unverified=prev_metrics.purged_unverified,
         duplicates_removed=prev_metrics.duplicates_removed + dup_count,
         records_screened=len(existing_raw) + len(new_records),
+        excluded_screening=(
+            prev_metrics.excluded_screening + constraint_metrics.get("screened_out", 0)
+        ),
         excluded_eligibility=prev_metrics.excluded_eligibility,
         total_included=len(state.get("verified_sources", [])) + len(new_records),
     )
@@ -162,6 +179,10 @@ async def synthesizer_node(state: ResearchState) -> dict:
 
     verified = [SourceRecord(**item) for item in state.get("verified_sources", [])]
     purged = [SourceRecord(**item) for item in state.get("purged_sources", [])]
+    sort_by = str(cfg.get("sort_by", "relevance"))
+    if sort_by in {"most_cited", "newest"}:
+        verified, _ = apply_prisma_constraints(verified, sort_by=sort_by)
+        purged, _ = apply_prisma_constraints(purged, sort_by=sort_by)
     enable_ollama = bool(cfg.get("enable_ollama", False))
 
     claims, report_md = await synthesize_verified_corpus(

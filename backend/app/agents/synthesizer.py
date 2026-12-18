@@ -287,11 +287,12 @@ async def synthesize_verified_corpus(
     )
     matrix_rows = (
         "\n".join(
-            f"| [{idx}] | {s.title[:70]} | {s.year or 'n.d.'} | {s.provider} | "
+            f"| [{idx}] | {s.title[:65]} | {s.year or 'n.d.'} | "
+            f"{s.citation_count if s.citation_count is not None else 'n/a'} | {s.provider} | "
             f"HTTP {s.http_status or 200}{' + Crossref' if s.crossref_matched else ''} |"
             for idx, s in enumerate(verified_sources[:15], start=1)
         )
-        or "| - | No verified sources passed HTTP 200 check | - | - | - |"
+        or "| - | No verified sources passed HTTP 200 check | - | - | - | - |"
     )
     synth_claims_md = (
         "\n".join(f"- {c.text}" for c in claims if c.section_id == "synthesis")
@@ -323,8 +324,8 @@ async def synthesize_verified_corpus(
         f"**Boolean Matrix:**\n{bool_md}\n\n"
         f"## 3. Conceptual Taxonomy\n{tax_md}\n\n"
         f"## 4. Comparative Verified Literature Matrix\n"
-        f"| Ref | Title | Year | Source | Verification |\n"
-        f"| :---: | :--- | :---: | :--- | :--- |\n"
+        f"| Ref | Title | Year | Citations | Source | Verification |\n"
+        f"| :---: | :--- | :---: | :---: | :--- | :--- |\n"
         f"{matrix_rows}\n\n"
         f"## 5. Evidence-Grounded Claims\n{synth_claims_md}\n\n"
         f"## 6. Purged Unverified References\n{purged_md}\n"

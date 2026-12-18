@@ -33,6 +33,10 @@ class ResearchCreateRequest(BaseModel):
     max_papers: int = Field(default=30, ge=1, le=100)
     max_patents: int = Field(default=15, ge=0, le=50)
     max_critic_loops: int = Field(default=2, ge=0, le=5)
+    sort_by: Literal["relevance", "most_cited", "newest"] = "relevance"
+    min_citations: int = Field(default=0, ge=0, le=100000)
+    open_access_only: bool = False
+    english_only: bool = False
 
     @model_validator(mode="after")
     def validate_year_range(self) -> "ResearchCreateRequest":
@@ -68,6 +72,7 @@ class SourceRecord(BaseModel):
     title: str
     authors_or_assignees: list[str] = Field(default_factory=list)
     year: int | None = None
+    citation_count: int | None = None
     venue_or_office: str | None = None
     doi: str | None = None
     patent_number: str | None = None
