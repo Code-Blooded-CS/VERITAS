@@ -1,16 +1,18 @@
 """LangGraph StateGraph for VERITAS.
 
-Flow: Plausibility -> PRISMA -> Discovery -> Zero-Trust Verification.
+Flow: Plausibility -> PRISMA -> Discovery -> Verification -> Synthesizer <-> Critic.
 """
 
 from langgraph.graph import END, START, StateGraph
 
+from app.agents.critic import evaluate_draft
 from app.agents.plausibility import run_plausibility_check
 from app.agents.prisma import build_prisma_plan
-from app.connectors.academic import search_academic_sources
+from app.agents.synthesizer import synthesize_verified_corpus
+from app.connectors.academic import _normalize_title, search_academic_sources
 from app.core.config import get_settings
 from app.graph.state import ResearchState
-from app.schemas.research import PRISMAFunnelMetrics, SourceRecord
+from app.schemas.research import PRISMAFunnelMetrics, SourceRecord, VerifiedClaim
 from app.verification.verifier import verify_sources
 
 
@@ -54,9 +56,14 @@ async def discovery_node(state: ResearchState) -> dict:
     enable_network = bool(cfg.get("enable_network", True))
     settings = get_settings()
 
+    critic_fb = state.get("critic_feedback") or {}
+    gap_queries = critic_fb.get("gap_queries") or []
+    arxiv_q = gap_queries[0] if gap_queries else (state.get("arxiv_search_query") or state["query"])
+    oa_q = gap_queries[0] if gap_queries else (state.get("openalex_search_query") or state["query"])
+
     records, counts, dup_count = await search_academic_sources(
-        arxiv_query=state.get("arxiv_search_query") or state["query"],
-        openalex_query=state.get("openalex_search_query") or state["query"],
+        arxiv_query=arxiv_q,
+        openalex_query=oa_q,
         year_from=int(cfg.get("year_from", 2020)),
         year_to=int(cfg.get("year_to", 2026)),
         max_papers=int(cfg.get("max_papers", 20)),
@@ -65,16 +72,40 @@ async def discovery_node(state: ResearchState) -> dict:
         enable_network=enable_network,
     )
 
-    total_raw = sum(counts.values())
+    # Deduplicate newly retrieved records against prior loops in raw_sources
+    existing_raw = state.get("raw_sources", [])
+    seen_dois = {str(r.get("doi")).lower() for r in existing_raw if r.get("doi")}
+    seen_titles = {_normalize_title(str(r.get("title", ""))) for r in existing_raw}
+
+    new_records: list[SourceRecord] = []
+    for rec in records:
+        doi_k = rec.doi.lower() if rec.doi else None
+        title_k = _normalize_title(rec.title)
+        if (doi_k and doi_k in seen_dois) or (title_k and title_k in seen_titles):
+            dup_count += 1
+            continue
+        if doi_k:
+            seen_dois.add(doi_k)
+        if title_k:
+            seen_titles.add(title_k)
+        new_records.append(rec)
+
+    prev_metrics = PRISMAFunnelMetrics(**(state.get("prisma_metrics") or {}))
+    merged_by_src = dict(prev_metrics.identified_by_source)
+    for k, v in counts.items():
+        merged_by_src[k] = merged_by_src.get(k, 0) + v
+
     metrics = PRISMAFunnelMetrics(
-        identified_by_source=counts,
-        total_identified=total_raw,
-        duplicates_removed=dup_count,
-        records_screened=len(records),
-        total_included=len(records),
+        identified_by_source=merged_by_src,
+        total_identified=prev_metrics.total_identified + sum(counts.values()),
+        purged_unverified=prev_metrics.purged_unverified,
+        duplicates_removed=prev_metrics.duplicates_removed + dup_count,
+        records_screened=len(existing_raw) + len(new_records),
+        excluded_eligibility=prev_metrics.excluded_eligibility,
+        total_included=len(state.get("verified_sources", [])) + len(new_records),
     )
     return {
-        "raw_sources": [r.model_dump(mode="json") for r in records],
+        "raw_sources": [r.model_dump(mode="json") for r in new_records],
         "prisma_metrics": metrics.model_dump(),
     }
 
@@ -85,27 +116,97 @@ async def verification_node(state: ResearchState) -> dict:
     enable_network = bool(cfg.get("enable_network", True))
     settings = get_settings()
 
-    candidates = [SourceRecord(**item) for item in state.get("raw_sources", [])]
-    verified, purged = await verify_sources(
-        candidates,
-        mailto=settings.crossref_mailto,
-        enable_network=enable_network,
-    )
+    prev_verified = [SourceRecord(**item) for item in state.get("verified_sources", [])]
+    prev_purged = [SourceRecord(**item) for item in state.get("purged_sources", [])]
+    checked_ids = {s.source_id for s in prev_verified} | {s.source_id for s in prev_purged}
+
+    unchecked = [
+        SourceRecord(**item)
+        for item in state.get("raw_sources", [])
+        if item.get("source_id") not in checked_ids
+    ]
+
+    if unchecked:
+        newly_verified, newly_purged = await verify_sources(
+            unchecked,
+            mailto=settings.crossref_mailto,
+            enable_network=enable_network,
+        )
+    else:
+        newly_verified, newly_purged = [], []
+
+    all_verified = prev_verified + newly_verified
+    all_purged = prev_purged + newly_purged
 
     metrics = PRISMAFunnelMetrics(**(state.get("prisma_metrics") or {}))
-    metrics.purged_unverified = len(purged)
-    metrics.total_included = len(verified)
-    if purged:
+    metrics.purged_unverified = len(all_purged)
+    metrics.total_included = len(all_verified)
+    if all_purged:
         reasons: dict[str, int] = {}
-        for item in purged:
+        for item in all_purged:
             key = item.purge_reason or "verification_failed"
             reasons[key] = reasons.get(key, 0) + 1
         metrics.excluded_eligibility = reasons
 
     return {
-        "verified_sources": [r.model_dump(mode="json") for r in verified],
-        "purged_sources": [r.model_dump(mode="json") for r in purged],
+        "verified_sources": [r.model_dump(mode="json") for r in all_verified],
+        "purged_sources": [r.model_dump(mode="json") for r in newly_purged],
         "prisma_metrics": metrics.model_dump(),
+    }
+
+
+async def synthesizer_node(state: ResearchState) -> dict:
+    """Agent 7: Draft grounded claims and structured review from verified sources."""
+    cfg = state.get("config", {})
+    settings = get_settings()
+
+    verified = [SourceRecord(**item) for item in state.get("verified_sources", [])]
+    purged = [SourceRecord(**item) for item in state.get("purged_sources", [])]
+    enable_ollama = bool(cfg.get("enable_ollama", False))
+
+    claims, report_md = await synthesize_verified_corpus(
+        query=state["query"],
+        domain_tag=state.get("domain_tag", "general"),
+        sub_questions=state.get("sub_questions", []),
+        boolean_queries=state.get("boolean_queries", []),
+        ontological_evidence=state.get("ontological_evidence", []),
+        verified_sources=verified,
+        purged_sources=purged,
+        prisma_metrics=state.get("prisma_metrics", {}),
+        ollama_base_url=settings.ollama_base_url,
+        ollama_model=settings.ollama_model,
+        enable_ollama=enable_ollama,
+    )
+    return {
+        "draft_claims": [c.model_dump(mode="json") for c in claims],
+        "report_markdown": report_md,
+    }
+
+
+def critic_node(state: ResearchState) -> dict:
+    """Agent 8: Audit claim entailment >= 0.90 and trigger targeted retry if needed."""
+    cfg = state.get("config", {})
+    settings = get_settings()
+    max_loops = int(cfg.get("max_critic_loops", settings.max_critic_loops))
+    loop_count = int(state.get("loop_count", 0))
+
+    verified = [SourceRecord(**item) for item in state.get("verified_sources", [])]
+    claims = [VerifiedClaim(**item) for item in state.get("draft_claims", [])]
+
+    scored_claims, review = evaluate_draft(
+        query=state["query"],
+        claims=claims,
+        verified_sources=verified,
+        loop_count=loop_count,
+        max_loops=max_loops,
+        entailment_threshold=settings.nli_entailment_threshold,
+    )
+
+    next_loop_count = loop_count + 1 if review.action == "retry" else loop_count
+    return {
+        "draft_claims": [c.model_dump(mode="json") for c in scored_claims],
+        "critic_feedback": review.to_dict(),
+        "loop_count": next_loop_count,
     }
 
 
@@ -124,13 +225,23 @@ def route_after_prisma(state: ResearchState) -> str:
     return "discovery"
 
 
+def route_after_critic(state: ResearchState) -> str:
+    """Loop back to discovery on Critic gaps, otherwise finalize."""
+    action = (state.get("critic_feedback") or {}).get("action", "approve")
+    if action == "retry":
+        return "discovery"
+    return END
+
+
 def build_veritas_graph():
-    """Compile the automated VERITAS LangGraph workflow."""
+    """Compile the closed-loop VERITAS LangGraph workflow."""
     builder = StateGraph(ResearchState)
     builder.add_node("plausibility", plausibility_node)
     builder.add_node("prisma", prisma_node)
     builder.add_node("discovery", discovery_node)
     builder.add_node("verification", verification_node)
+    builder.add_node("synthesizer", synthesizer_node)
+    builder.add_node("critic", critic_node)
 
     builder.add_edge(START, "plausibility")
     builder.add_conditional_edges(
@@ -144,5 +255,11 @@ def build_veritas_graph():
         {"discovery": "discovery", END: END},
     )
     builder.add_edge("discovery", "verification")
-    builder.add_edge("verification", END)
+    builder.add_edge("verification", "synthesizer")
+    builder.add_edge("synthesizer", "critic")
+    builder.add_conditional_edges(
+        "critic",
+        route_after_critic,
+        {"discovery": "discovery", END: END},
+    )
     return builder.compile()

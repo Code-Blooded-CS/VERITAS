@@ -148,22 +148,30 @@ async def test_api_persists_verified_and_purged_and_excludes_purged_from_graph(m
         return [good, bad], {"arxiv": 2, "crossref": 0, "openalex": 0}, 0
 
     async def fake_verify(records, **_kwargs):
-        v = records[0].model_copy(
-            update={
-                "http_status": 200,
-                "verification_status": "verified",
-                "prisma_stage": "included",
-            }
-        )
-        p = records[1].model_copy(
-            update={
-                "http_status": 404,
-                "verification_status": "purged",
-                "purge_reason": "http_404",
-                "prisma_stage": "excluded",
-            }
-        )
-        return [v], [p]
+        verified, purged = [], []
+        for rec in records:
+            if "dead404" in str(rec.url):
+                purged.append(
+                    rec.model_copy(
+                        update={
+                            "http_status": 404,
+                            "verification_status": "purged",
+                            "purge_reason": "http_404",
+                            "prisma_stage": "excluded",
+                        }
+                    )
+                )
+            else:
+                verified.append(
+                    rec.model_copy(
+                        update={
+                            "http_status": 200,
+                            "verification_status": "verified",
+                            "prisma_stage": "included",
+                        }
+                    )
+                )
+        return verified, purged
 
     monkeypatch.setattr("app.graph.workflow.search_academic_sources", fake_search)
     monkeypatch.setattr("app.graph.workflow.verify_sources", fake_verify)

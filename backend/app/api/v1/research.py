@@ -3,11 +3,12 @@
 import json
 from uuid import uuid4
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agents.synthesizer import generate_bibtex
 from app.core.events import event_bus
 from app.db.models import AuditEventORM, ClaimORM, ResearchJobORM, SourceORM
 from app.db.session import AsyncSessionLocal, get_db
@@ -83,7 +84,6 @@ async def _persist_discovery_and_complete(
     if not all_sources:
         all_sources = result.get("raw_sources", [])
 
-    evidence = result.get("ontological_evidence", [])
     prisma_data = result.get("prisma_metrics") or PRISMAFunnelMetrics().model_dump()
 
     for item in all_sources:
@@ -135,54 +135,42 @@ async def _persist_discovery_and_complete(
                 },
             )
 
+    draft_claims = result.get("draft_claims", [])
+    for c in draft_claims:
+        db.add(
+            ClaimORM(
+                id=c["claim_id"],
+                job_id=job.id,
+                section_id=c["section_id"],
+                claim_text=c["text"],
+                citations_json=c.get("citations", []),
+                min_entailment=float(c.get("min_entailment", 0.0)),
+                ngram_overlap=float(c.get("ngram_overlap_ratio", 0.0)),
+            )
+        )
+
+    critic_fb = result.get("critic_feedback") or {}
+    job.critic_loops_used = int(result.get("loop_count", 0))
     job.status = "completed"
     job.prisma_json = prisma_data
     await event_bus.publish(job.id, "prisma_updated", "verification", prisma_data)
+    await event_bus.publish(
+        job.id,
+        "claim_drafted",
+        "synthesizer",
+        {"claim_count": len(draft_claims)},
+    )
+    if critic_fb:
+        await event_bus.publish(job.id, "critic_feedback", "critic", critic_fb)
 
-    sub_q_md = "\n".join(f"- {q}" for q in result.get("sub_questions", []))
-    bool_md = "\n".join(f"- `{b}`" for b in result.get("boolean_queries", []))
-    ev_md = (
-        "\n".join(
-            f"- **{e['source']}** (`{e['identifier']}`): {e['label']} — {e['detail']}"
-            for e in evidence
-        )
-        or "- Passed scientific plausibility checks."
-    )
-    verified_md = (
-        "\n".join(
-            f"{idx}. **{s['title']}** ({s.get('year') or 'n.d.'}) — "
-            f"[{s['provider']}]({s['url']}) · `HTTP {s.get('http_status') or 200}`"
-            for idx, s in enumerate(verified_sources[:15], start=1)
-        )
-        or "- No sources passed zero-trust verification in this query window."
-    )
-    purged_md = (
-        "\n".join(
-            f"- ~~{s['title']}~~ (`{s.get('purge_reason', 'failed')}`)"
-            for s in purged_sources[:10]
-        )
-        or "- None purged."
-    )
-    job.report_md = (
-        f"# VERITAS Zero-Trust Research Summary\n\n"
-        f"**Query:** {job.query}\n\n"
-        f"**Domain:** `{job.domain_tag}` | "
-        f"**Plausibility:** `{job.plausibility_verdict}` | "
-        f"**Identified:** {prisma_data.get('total_identified', 0)} | "
-        f"**Verified Included:** {len(verified_sources)} | "
-        f"**Purged:** {len(purged_sources)}\n\n"
-        f"### 1. Ontological Grounding (Agent 1)\n{ev_md}\n\n"
-        f"### 2. PRISMA 2020 Protocol (Agent 2)\n"
-        f"**Sub-Questions:**\n{sub_q_md}\n\n"
-        f"**Boolean Matrix:**\n{bool_md}\n\n"
-        f"### 3. Verified Literature (Agent 3 & Agent 5)\n{verified_md}\n\n"
-        f"### 4. Purged Unverified References\n{purged_md}"
+    job.report_md = result.get("report_markdown") or (
+        f"# VERITAS Zero-Trust Research Summary\n\n**Query:** {job.query}\n"
     )
     await event_bus.publish(
         job.id,
         "completed",
         "finalize",
-        {"status": "completed", "message": "Zero-trust verification finished"},
+        {"status": "completed", "message": "Closed-loop synthesis finished"},
     )
 
 
@@ -471,3 +459,64 @@ async def stream_research_events(job_id: str, db: AsyncSession = Depends(get_db)
                 break
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")
+
+
+@router.get("/{job_id}/export/{export_format}")
+async def export_research_bundle(
+    job_id: str,
+    export_format: str,
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    """Export verified bibliography (.bib) or Markdown synthesis report (.md)."""
+    job = await db.get(ResearchJobORM, job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Research job not found")
+
+    if export_format == "markdown":
+        content = job.report_md or job.refutation_summary or ""
+        return Response(
+            content=content,
+            media_type="text/markdown; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{job_id}.md"'},
+        )
+
+    if export_format == "bibtex":
+        src_rows = (
+            await db.execute(
+                select(SourceORM).where(
+                    SourceORM.job_id == job_id,
+                    SourceORM.verification_status == "verified",
+                )
+            )
+        ).scalars().all()
+        verified = [
+            SourceRecord(
+                source_id=r.id,
+                source_type=r.source_type,  # type: ignore[arg-type]
+                provider=r.provider,  # type: ignore[arg-type]
+                title=r.title,
+                authors_or_assignees=r.authors_json or [],
+                year=r.year,
+                venue_or_office=r.venue_or_office,
+                doi=r.doi_or_patent_id if r.source_type == "academic" else None,
+                patent_number=r.doi_or_patent_id if r.source_type == "patent" else None,
+                url=r.url,  # type: ignore[arg-type]
+                pdf_url=r.pdf_url,  # type: ignore[arg-type]
+                abstract=r.abstract,
+                http_status=r.http_status,
+                crossref_matched=r.crossref_matched,
+                verification_status="verified",
+            )
+            for r in src_rows
+        ]
+        bib_text = generate_bibtex(verified)
+        return Response(
+            content=bib_text,
+            media_type="application/x-bibtex; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{job_id}.bib"'},
+        )
+
+    raise HTTPException(
+        status_code=400,
+        detail="Unsupported export format. Supported: bibtex, markdown",
+    )

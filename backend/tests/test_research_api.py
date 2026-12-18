@@ -70,7 +70,11 @@ async def test_human_checkpoint_pause_resume_and_stream(monkeypatch):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         create_resp = await client.post(
             "/api/v1/research",
-            json={"query": "neuromorphic computing", "human_checkpoint": True},
+            json={
+                "query": "neuromorphic computing",
+                "human_checkpoint": True,
+                "max_critic_loops": 0,
+            },
         )
         assert create_resp.status_code == 202
         job_id = create_resp.json()["job_id"]
