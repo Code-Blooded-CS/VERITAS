@@ -1,9 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { ShieldCheck, Sparkles, Search, AlertTriangle } from "lucide-react";
-import { createResearchJob } from "@/lib/api";
+import { AlertTriangle, Search, ShieldCheck, Sparkles } from "lucide-react";
+import { createResearchJob, getHealthStatus } from "@/lib/api";
 import type { SourceProvider } from "@/types/veritas";
 
 const EXAMPLE_PROMPTS = [
@@ -14,7 +14,9 @@ const EXAMPLE_PROMPTS = [
 
 const ALL_SOURCES: { id: SourceProvider; label: string }[] = [
   { id: "arxiv", label: "arXiv" },
-  { id: "semantic_scholar", label: "Semantic Scholar" },
+  { id: "crossref", label: "Crossref" },
+  { id: "europepmc", label: "Europe PMC" },
+  { id: "openalex", label: "OpenAlex" },
   { id: "pubmed", label: "PubMed" },
   { id: "uspto", label: "USPTO Patents" },
 ];
@@ -26,13 +28,20 @@ export default function QueryStudioPage() {
   const [yearTo, setYearTo] = useState(2026);
   const [selectedSources, setSelectedSources] = useState<SourceProvider[]>([
     "arxiv",
-    "semantic_scholar",
-    "pubmed",
-    "uspto",
+    "crossref",
+    "europepmc",
+    "openalex",
   ]);
   const [humanCheckpoint, setHumanCheckpoint] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [apiOnline, setApiOnline] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    getHealthStatus()
+      .then((res) => setApiOnline(res.status === "ok"))
+      .catch(() => setApiOnline(false));
+  }, []);
 
   const toggleSource = (id: SourceProvider) => {
     setSelectedSources((prev) =>
@@ -51,9 +60,9 @@ export default function QueryStudioPage() {
         year_from: yearFrom,
         year_to: yearTo,
         include_patents: selectedSources.includes("uspto"),
-        sources: selectedSources.length ? selectedSources : ["arxiv"],
+        sources: selectedSources.length ? selectedSources : ["arxiv", "crossref"],
         human_checkpoint: humanCheckpoint,
-        max_papers: 30,
+        max_papers: 20,
         max_patents: 15,
         max_critic_loops: 2,
       });
@@ -66,7 +75,7 @@ export default function QueryStudioPage() {
 
   return (
     <main className="mx-auto max-w-4xl px-6 py-12">
-      <header className="mb-10 flex items-center justify-between">
+      <header className="mb-10 flex flex-wrap items-start justify-between gap-4">
         <div>
           <div className="flex items-center gap-2 text-sm font-semibold text-blue-700">
             <ShieldCheck className="h-4 w-4" />
@@ -76,10 +85,35 @@ export default function QueryStudioPage() {
             Research Query Studio
           </h1>
           <p className="mt-1 text-slate-600">
-            Ontological plausibility check, PRISMA 2020 screening, dual
-            paper + patent discovery, and live HTTP 200 verification.
+            Ontological plausibility check, PRISMA 2020 screening, zero-trust
+            HTTP 200 verification, and evidence-grounded synthesis.
           </p>
         </div>
+
+        <span
+          className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium ${
+            apiOnline === true
+              ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+              : apiOnline === false
+              ? "border-red-200 bg-red-50 text-red-700"
+              : "border-slate-200 bg-white text-slate-500"
+          }`}
+        >
+          <span
+            className={`h-2 w-2 rounded-full ${
+              apiOnline === true
+                ? "bg-emerald-500"
+                : apiOnline === false
+                ? "bg-red-500"
+                : "bg-slate-400"
+            }`}
+          />
+          {apiOnline === true
+            ? "Backend API Online"
+            : apiOnline === false
+            ? "Backend Offline (start port 8000)"
+            : "Checking API..."}
+        </span>
       </header>
 
       <form
@@ -168,7 +202,7 @@ export default function QueryStudioPage() {
           </div>
         </div>
 
-        <div className="mt-5 flex items-center justify-between border-t border-slate-100 pt-5">
+        <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-5">
           <label className="flex items-center gap-2 text-sm text-slate-700">
             <input
               type="checkbox"

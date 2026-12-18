@@ -61,10 +61,20 @@ export interface PRISMAFunnelMetrics {
   total_included: number;
 }
 
+export interface CitationProvenance {
+  source_id: string;
+  chunk_id: string;
+  page_number: number;
+  bbox: [number, number, number, number];
+  quote_snippet: string;
+  entailment_score: number;
+}
+
 export interface VerifiedClaim {
   claim_id: string;
   section_id: string;
   text: string;
+  citations: CitationProvenance[];
   min_entailment: number;
   ngram_overlap_ratio: number;
 }

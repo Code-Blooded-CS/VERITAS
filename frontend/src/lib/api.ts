@@ -51,3 +51,18 @@ export async function resumeResearchJob(
 export function getStreamUrl(jobId: string): string {
   return `${API_BASE}/research/${jobId}/stream`;
 }
+
+export function getExportUrl(
+  jobId: string,
+  format: "bibtex" | "markdown"
+): string {
+  return `${API_BASE}/research/${jobId}/export/${format}`;
+}
+
+export async function getHealthStatus(): Promise<{ status: string }> {
+  const res = await fetch(`${API_BASE}/health`, { cache: "no-store" });
+  if (!res.ok) {
+    throw new Error(`Health check failed (${res.status})`);
+  }
+  return res.json();
+}
