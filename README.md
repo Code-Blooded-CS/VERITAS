@@ -13,7 +13,7 @@
 
 *An open-source, closed-loop multi-agent AI research platform engineered to eliminate scientific hallucinations.*
 
-[Why VERITAS](#-why-veritas) · [Workflow](#-how-it-works-simple-workflow) · [Key Features](#-key-features) · [Documentation](#-documentation) · [Team](#-core-team) · [Getting Started](#️-getting-started)
+[Live Demo](https://veritas-kappa-five.vercel.app) · [API Docs](https://veritas-backend-g5mj.onrender.com/docs) · [Why VERITAS](#-why-veritas) · [Workflow](#-how-it-works-simple-workflow) · [Documentation](#-documentation) · [Team](#-core-team) · [Getting Started](#️-getting-started)
 
 </div>
 
@@ -65,7 +65,7 @@ flowchart LR
 ## 📚 Documentation
 
 > [!NOTE]
-> **Project Status (Pre-Implementation):** All product, technical, API, UI/UX, security, and evaluation specs are complete in [`docs/`](docs/README.md). Code scaffolding (`backend/` and `frontend/`) begins in Phase 0 of the [Execution Plan](docs/05-EXECUTION-PLAN.md).
+> **Project Status (Phase 1 Working Prototype Live):** The closed-loop vertical slice (Plausibility Gatekeeper, PRISMA 2020 Protocol, free arXiv/Crossref/Europe PMC/OpenAlex discovery, Zero-Trust HTTP 200 & Crossref audit, grounded claims + Critic loop, and `.bib`/`.md` export) is live on [Vercel](https://veritas-kappa-five.vercel.app) and [Render](https://veritas-backend-g5mj.onrender.com/docs). Phases 2–5 continue under the two-semester [Execution Plan](docs/05-EXECUTION-PLAN.md).
 
 | Document | Focus |
 | :--- | :--- |
@@ -108,12 +108,22 @@ Built and maintained by **Code Blooded**:
 
 ---
 
+## 🌐 Live Deployment
+
+- **Research Cockpit (Vercel):** https://veritas-kappa-five.vercel.app
+- **FastAPI Swagger Docs (Render):** https://veritas-backend-g5mj.onrender.com/docs
+- **Health Endpoint:** https://veritas-backend-g5mj.onrender.com/api/v1/health
+
+*(Note: Render's free tier sleeps after 15 minutes of inactivity and takes ~30–50s to wake on the first request.)*
+
+---
+
 ## 🛠️ Getting Started
 
 ### Prerequisites
 - Python 3.10+
 - Node.js 18+ & npm / pnpm
-- Redis (for job queueing, caching, and SSE telemetry)
+- Redis *(optional for local dev — SQLite and an in-memory SSE bus work out of the box with zero paid API keys)*
 
 ### 1. Clone the Repository
 ```bash
