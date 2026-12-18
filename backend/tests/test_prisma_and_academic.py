@@ -131,7 +131,22 @@ async def test_api_runs_automated_pipeline_and_builds_graph(monkeypatch):
         records = parse_openalex_works(SAMPLE_OPENALEX_JSON, 2020, 2026)
         return records, {"arxiv": 0, "openalex": 2}, 0
 
+    async def fake_verify(records, **_kwargs):
+        verified = [
+            r.model_copy(
+                update={
+                    "http_status": 200,
+                    "crossref_matched": True,
+                    "verification_status": "verified",
+                    "prisma_stage": "included",
+                }
+            )
+            for r in records
+        ]
+        return verified, []
+
     monkeypatch.setattr("app.graph.workflow.search_academic_sources", fake_search)
+    monkeypatch.setattr("app.graph.workflow.verify_sources", fake_verify)
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         create_resp = await client.post(

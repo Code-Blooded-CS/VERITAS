@@ -76,12 +76,17 @@ async def _persist_discovery_and_complete(
     job: ResearchJobORM,
     result: dict,
 ) -> None:
-    """Persist retrieved sources, PRISMA counts, and final summary report."""
-    raw_sources = result.get("raw_sources", [])
+    """Persist verified/purged sources, PRISMA counts, and final summary report."""
+    verified_sources = result.get("verified_sources", [])
+    purged_sources = result.get("purged_sources", [])
+    all_sources = verified_sources + purged_sources
+    if not all_sources:
+        all_sources = result.get("raw_sources", [])
+
     evidence = result.get("ontological_evidence", [])
     prisma_data = result.get("prisma_metrics") or PRISMAFunnelMetrics().model_dump()
 
-    for item in raw_sources:
+    for item in all_sources:
         db.add(
             SourceORM(
                 id=item["source_id"],
@@ -96,15 +101,43 @@ async def _persist_discovery_and_complete(
                 url=str(item["url"]),
                 pdf_url=str(item["pdf_url"]) if item.get("pdf_url") else None,
                 abstract=item.get("abstract", ""),
+                http_status=item.get("http_status"),
+                crossref_matched=bool(item.get("crossref_matched", False)),
+                title_similarity=item.get("title_similarity"),
                 verification_status=item.get("verification_status", "pending"),
+                purge_reason=item.get("purge_reason"),
                 license_tag=item.get("license_tag", "Unknown"),
                 prisma_stage=item.get("prisma_stage", "identified"),
+                exclusion_reason=item.get("exclusion_reason"),
             )
         )
+        if item.get("verification_status") == "verified":
+            await event_bus.publish(
+                job.id,
+                "source_verified",
+                "verification",
+                {
+                    "source_id": item["source_id"],
+                    "title": item["title"],
+                    "http_status": item.get("http_status"),
+                    "crossref_matched": item.get("crossref_matched", False),
+                },
+            )
+        elif item.get("verification_status") == "purged":
+            await event_bus.publish(
+                job.id,
+                "source_purged",
+                "verification",
+                {
+                    "title": item["title"],
+                    "url": str(item["url"]),
+                    "reason": item.get("purge_reason"),
+                },
+            )
 
     job.status = "completed"
     job.prisma_json = prisma_data
-    await event_bus.publish(job.id, "prisma_updated", "discovery", prisma_data)
+    await event_bus.publish(job.id, "prisma_updated", "verification", prisma_data)
 
     sub_q_md = "\n".join(f"- {q}" for q in result.get("sub_questions", []))
     bool_md = "\n".join(f"- `{b}`" for b in result.get("boolean_queries", []))
@@ -115,32 +148,41 @@ async def _persist_discovery_and_complete(
         )
         or "- Passed scientific plausibility checks."
     )
-    src_md = (
+    verified_md = (
         "\n".join(
-            f"{idx}. **{s['title']}** ({s.get('year') or 'n.d.'}) — [{s['provider']}]({s['url']})"
-            for idx, s in enumerate(raw_sources[:15], start=1)
+            f"{idx}. **{s['title']}** ({s.get('year') or 'n.d.'}) — "
+            f"[{s['provider']}]({s['url']}) · `HTTP {s.get('http_status') or 200}`"
+            for idx, s in enumerate(verified_sources[:15], start=1)
         )
-        or "- No matching papers retrieved in this window."
+        or "- No sources passed zero-trust verification in this query window."
+    )
+    purged_md = (
+        "\n".join(
+            f"- ~~{s['title']}~~ (`{s.get('purge_reason', 'failed')}`)"
+            for s in purged_sources[:10]
+        )
+        or "- None purged."
     )
     job.report_md = (
-        f"# VERITAS Automated Research Summary\n\n"
+        f"# VERITAS Zero-Trust Research Summary\n\n"
         f"**Query:** {job.query}\n\n"
         f"**Domain:** `{job.domain_tag}` | "
         f"**Plausibility:** `{job.plausibility_verdict}` | "
         f"**Identified:** {prisma_data.get('total_identified', 0)} | "
-        f"**Deduplicated:** {len(raw_sources)}\n\n"
+        f"**Verified Included:** {len(verified_sources)} | "
+        f"**Purged:** {len(purged_sources)}\n\n"
         f"### 1. Ontological Grounding (Agent 1)\n{ev_md}\n\n"
         f"### 2. PRISMA 2020 Protocol (Agent 2)\n"
         f"**Sub-Questions:**\n{sub_q_md}\n\n"
         f"**Boolean Matrix:**\n{bool_md}\n\n"
-        f"### 3. Retrieved Literature (Agent 3: arXiv + OpenAlex)\n{src_md}\n\n"
-        "*Next step (Step 3): Zero-Trust HTTP 200 & Crossref DOI verification.*"
+        f"### 3. Verified Literature (Agent 3 & Agent 5)\n{verified_md}\n\n"
+        f"### 4. Purged Unverified References\n{purged_md}"
     )
     await event_bus.publish(
         job.id,
         "completed",
         "finalize",
-        {"status": "completed", "message": "Automated discovery finished"},
+        {"status": "completed", "message": "Zero-trust verification finished"},
     )
 
 
@@ -155,15 +197,20 @@ async def _run_scaffold_pipeline(job_id: str, req: ResearchCreateRequest) -> Non
         await _record_audit(db, job_id, "orchestrator", "stage_started", {"stage": "plausibility"})
         await db.commit()
 
-        await event_bus.publish(
-            job_id,
-            "stage_started",
-            "plausibility",
-            {"agent_name": "Plausibility Gatekeeper", "message": "Evaluating scientific premise"},
-        )
+    await event_bus.publish(
+        job_id,
+        "stage_started",
+        "plausibility",
+        {"agent_name": "Plausibility Gatekeeper", "message": "Evaluating scientific premise"},
+    )
 
-        initial_state = _build_initial_state(job_id, req.query, req.model_dump())
-        result = await graph.ainvoke(initial_state)
+    initial_state = _build_initial_state(job_id, req.query, req.model_dump())
+    result = await graph.ainvoke(initial_state)
+
+    async with AsyncSessionLocal() as db:
+        job = await db.get(ResearchJobORM, job_id)
+        if not job:
+            return
 
         job.domain_tag = result.get("domain_tag")
         job.plausibility_verdict = result.get("plausibility_verdict")

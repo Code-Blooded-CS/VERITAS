@@ -479,11 +479,17 @@ async def search_academic_sources(
     if epmc_recs or domain_tag == "biomedical":
         counts["europepmc"] = len(epmc_recs)
 
-    # Prioritize domain-specific peer-reviewed results first for biomedical queries
-    combined = (
-        epmc_recs + crossref_recs + openalex_recs + arxiv_recs
+    # Interleave across providers so no single index crowds out others
+    buckets = (
+        [epmc_recs, crossref_recs, arxiv_recs, openalex_recs]
         if domain_tag == "biomedical"
-        else arxiv_recs + crossref_recs + openalex_recs + epmc_recs
+        else [arxiv_recs, crossref_recs, openalex_recs, epmc_recs]
     )
+    combined: list[SourceRecord] = []
+    max_len = max((len(b) for b in buckets), default=0)
+    for idx in range(max_len):
+        for bucket in buckets:
+            if idx < len(bucket):
+                combined.append(bucket[idx])
     deduped, dup_count = deduplicate_sources(combined)
     return deduped[:max_papers], counts, dup_count

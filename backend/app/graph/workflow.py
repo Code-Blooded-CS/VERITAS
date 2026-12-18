@@ -1,4 +1,7 @@
-"""LangGraph StateGraph for VERITAS (Plausibility -> PRISMA -> Discovery)."""
+"""LangGraph StateGraph for VERITAS.
+
+Flow: Plausibility -> PRISMA -> Discovery -> Zero-Trust Verification.
+"""
 
 from langgraph.graph import END, START, StateGraph
 
@@ -7,7 +10,8 @@ from app.agents.prisma import build_prisma_plan
 from app.connectors.academic import search_academic_sources
 from app.core.config import get_settings
 from app.graph.state import ResearchState
-from app.schemas.research import PRISMAFunnelMetrics
+from app.schemas.research import PRISMAFunnelMetrics, SourceRecord
+from app.verification.verifier import verify_sources
 
 
 async def plausibility_node(state: ResearchState) -> dict:
@@ -45,7 +49,7 @@ def prisma_node(state: ResearchState) -> dict:
 
 
 async def discovery_node(state: ResearchState) -> dict:
-    """Agent 3: Concurrently retrieve and deduplicate academic works from arXiv + OpenAlex."""
+    """Agent 3: Concurrently retrieve and deduplicate academic works."""
     cfg = state.get("config", {})
     enable_network = bool(cfg.get("enable_network", True))
     settings = get_settings()
@@ -75,6 +79,36 @@ async def discovery_node(state: ResearchState) -> dict:
     }
 
 
+async def verification_node(state: ResearchState) -> dict:
+    """Agent 5: Zero-Trust HTTP 200 and Crossref DOI verification gate."""
+    cfg = state.get("config", {})
+    enable_network = bool(cfg.get("enable_network", True))
+    settings = get_settings()
+
+    candidates = [SourceRecord(**item) for item in state.get("raw_sources", [])]
+    verified, purged = await verify_sources(
+        candidates,
+        mailto=settings.crossref_mailto,
+        enable_network=enable_network,
+    )
+
+    metrics = PRISMAFunnelMetrics(**(state.get("prisma_metrics") or {}))
+    metrics.purged_unverified = len(purged)
+    metrics.total_included = len(verified)
+    if purged:
+        reasons: dict[str, int] = {}
+        for item in purged:
+            key = item.purge_reason or "verification_failed"
+            reasons[key] = reasons.get(key, 0) + 1
+        metrics.excluded_eligibility = reasons
+
+    return {
+        "verified_sources": [r.model_dump(mode="json") for r in verified],
+        "purged_sources": [r.model_dump(mode="json") for r in purged],
+        "prisma_metrics": metrics.model_dump(),
+    }
+
+
 def route_after_plausibility(state: ResearchState) -> str:
     """Halt pipeline immediately if premise plausibility is refuted."""
     if state.get("plausibility_verdict") == "refuted":
@@ -96,6 +130,7 @@ def build_veritas_graph():
     builder.add_node("plausibility", plausibility_node)
     builder.add_node("prisma", prisma_node)
     builder.add_node("discovery", discovery_node)
+    builder.add_node("verification", verification_node)
 
     builder.add_edge(START, "plausibility")
     builder.add_conditional_edges(
@@ -108,5 +143,6 @@ def build_veritas_graph():
         route_after_prisma,
         {"discovery": "discovery", END: END},
     )
-    builder.add_edge("discovery", END)
+    builder.add_edge("discovery", "verification")
+    builder.add_edge("verification", END)
     return builder.compile()
