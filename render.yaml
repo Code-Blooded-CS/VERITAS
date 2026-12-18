@@ -17,4 +17,4 @@ services:
       - key: CROSSREF_MAILTO
         value: team@code-blooded.dev
       - key: CORS_ORIGINS
-        value: http://localhost:3000
+        value: https://veritas-kappa-five.vercel.app,http://localhost:3000
